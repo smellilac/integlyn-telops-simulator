@@ -1,6 +1,6 @@
 """Verify the committed feature tree and record the successful check in its git directory."""
 import argparse
-import fcntl
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -15,13 +15,14 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify
-from sync_main import remote_identity
+from native_tools import executable
+from sync_main import ConfigError, git_env, load_config, remote_identity, same_path
 
 
 def git(cwd, *args):
     return subprocess.check_output(
-        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
-        text=True, timeout=15,
+        [executable("git"), "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
+        text=True, encoding="utf-8", env=git_env(), timeout=15,
     ).strip()
 
 
@@ -53,7 +54,8 @@ def harness_path(path):
 
 def run_checks(cwd, paths, isolated=False):
     env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "DOTNET_ROOT", "SSL_CERT_FILE",
-                                          "SSL_CERT_DIR", "XDG_RUNTIME_DIR")
+                                          "SSL_CERT_DIR", "XDG_RUNTIME_DIR", "SystemRoot", "WINDIR",
+                                          "TEMP", "TMP", "ProgramFiles", "ProgramFiles(x86)")
            if key in os.environ}
     env.update(verify.BUILD_ENV)
 
@@ -62,6 +64,8 @@ def run_checks(cwd, paths, isolated=False):
         subprocess.run(cmd, cwd=cwd, env=env, check=True, timeout=900)
 
     if isolated:
+        if sys.platform != "linux":
+            raise ValueError("--isolated requires Linux with Bubblewrap. Use WSL or Linux CI.")
         # Keep candidate code outside the elevated process that records the receipt.
         tools = Path(__file__).resolve().parent
         sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
@@ -71,9 +75,9 @@ def run_checks(cwd, paths, isolated=False):
                    "--dir", "/tmp/home",
                    "--chdir", "/work", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
                    "--setenv", "HOME", "/tmp/home"]
-        # Mount only the two trusted launch scripts. Candidate tests receive the
+        # Mount only the trusted launch scripts and their helper. Candidate tests receive the
         # exact export, stdout and a private writable scratch directory.
-        for script in ("check_suites.py", "verify.py"):
+        for script in ("check_suites.py", "verify.py", "native_tools.py"):
             sandbox.extend(["--ro-bind", str(tools / script), f"/trusted/{script}"])
         if any(harness_path(path) for path in paths):
             run(*sandbox, "--ro-bind", str(cwd), "/work",
@@ -94,7 +98,7 @@ def run_checks(cwd, paths, isolated=False):
 
 def export_commit(cwd, head, export):
     archive = export / "source.tar"
-    subprocess.run(["git", "-C", str(cwd), "archive", "-o", str(archive), head],
+    subprocess.run([executable("git"), "-c", "core.autocrlf=false", "-C", str(cwd), "archive", "-o", str(archive), head],
                    check=True, timeout=60)
     with tarfile.open(archive) as source:
         source.extractall(export, filter="data")
@@ -102,7 +106,7 @@ def export_commit(cwd, head, export):
 
     algorithm = git(cwd, "rev-parse", "--show-object-format")
     entries = git(cwd, "ls-tree", "-r", "-z", head).split("\0")
-    exported = {str(path.relative_to(export)) for path in export.rglob("*") if not path.is_dir()}
+    exported = {path.relative_to(export).as_posix() for path in export.rglob("*") if not path.is_dir()}
     expected = set()
     for entry in filter(None, entries):
         metadata, path = entry.split("\t", 1)
@@ -119,13 +123,21 @@ def export_commit(cwd, head, export):
         raise ValueError("commit export contains unexpected entries")
 
 
+@contextmanager
+def lock_verification(cwd):
+    lock = receipt_path(cwd).with_suffix(".lockdir")
+    try:
+        lock.mkdir()
+    except FileExistsError as error:
+        raise ValueError("verification is active or left an interrupted lock; check the worktree's sessions") from error
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
 def check(cwd, base, isolated=False):
-    lock_path = verify.state_file(cwd, os.environ) + ".lock"
-    with open(lock_path, "a", encoding="utf-8") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("another verification is running in this worktree") from error
+    with lock_verification(cwd):
         current = snapshot(cwd)
         receipt = receipt_path(cwd)
         receipt.unlink(missing_ok=True)
@@ -166,13 +178,13 @@ def open_pr(cwd, title, body_file):
     repo = "/".join(identity)
     base = cfg["baseBranch"]
     pr_url = subprocess.check_output(
-        ["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch,
+        [executable("gh"), "pr", "create", "--repo", repo, "--base", base, "--head", branch,
          "--title", title, "--body-file", str(body_file)],
         cwd=cwd, text=True, timeout=60,
     ).strip()
     print(pr_url, flush=True)
     metadata = json.loads(subprocess.check_output(
-        ["gh", "pr", "view", pr_url, "--repo", repo,
+        [executable("gh"), "pr", "view", pr_url, "--repo", repo,
          "--json", "url,state,isDraft,baseRefName,headRefName,headRefOid,isCrossRepository"],
         cwd=cwd, text=True, timeout=30,
     ))
@@ -198,15 +210,15 @@ def main():
         parser.error("verification requires only the recorded base SHA")
     try:
         cwd = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        cfg = load_config(ROOT / ".codex/repository.json")
+        common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not same_path(common, Path(cfg["canonical"]) / ".git") or same_path(cwd, cfg["canonical"]):
+            raise ValueError("publication requires a feature worktree of the configured canonical checkout")
         if args.open_pr:
             open_pr(cwd, args.title, args.body_file.resolve())
         else:
-            cfg = json.loads((ROOT / ".codex/repository.json").read_text())
-            common = Path(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-            if common.resolve() != (Path(cfg["canonicalCheckout"]["wsl"]) / ".git").resolve():
-                raise ValueError("publication requires a worktree of the configured canonical checkout")
             check(cwd, args.base, args.isolated)
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
+    except (ConfigError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Publication BLOCKED: {error}", file=sys.stderr)
         return 2
     return 0

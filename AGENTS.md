@@ -5,8 +5,9 @@ external interactions with synthetic inputs and reproducible scenarios. Treat
 approved interfaces as the source for integration behavior. Customer systems and
 TelOps services retain ownership of operational facts and production policy.
 
-SIM-000 establishes the engineering harness. SIM-001 owns the first application
-scaffold and its behavior.
+SIM-000 established the engineering harness. SIM-001 owns the first application
+scaffold and its behavior. Develop with native Windows Codex CLI and PowerShell.
+Ubuntu/WSL and Linux CI are supported.
 
 Use `$feature <task brief>` for changes. Keep the canonical checkout on `main`
 and implement in the feature worktree returned by the preflight. Use the

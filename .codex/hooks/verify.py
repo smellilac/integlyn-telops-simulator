@@ -16,6 +16,9 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from native_tools import executable
+
 DEADLINE_SECONDS = 840
 SKIP_DIRS = {"bin", "obj", ".git", ".worktrees", ".vs", "TestResults", "artifacts"}
 PASSED, FAILED, SKIPPED, BLOCKED = "PASSED", "FAILED", "SKIPPED", "BLOCKED"
@@ -37,7 +40,7 @@ BUILD_ENV = {
 def git(cwd, env, *args):
     """stdout of a git command, or None when git fails or is unavailable."""
     try:
-        r = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([executable("git"), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
     except Exception:
         return None
     return r.stdout if r.returncode == 0 else None
@@ -132,7 +135,7 @@ def docker_available(env, timeout):
     if env.get("TELOPS_VERIFY_SKIP_DOCKER") == "1":
         return False, "TELOPS_VERIFY_SKIP_DOCKER=1"
     try:
-        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], env=env,
+        r = subprocess.run([executable("docker"), "info", "--format", "{{.ServerVersion}}"], env=env,
                            capture_output=True, text=True, timeout=max(5, min(timeout, 30)))
     except FileNotFoundError:
         return False, "docker CLI not found on PATH"
@@ -164,7 +167,7 @@ def run(cmd, cwd, env, timeout):
     if timeout <= 5:
         return False, f"error: verification deadline ({DEADLINE_SECONDS}s) reached before `{' '.join(cmd)}`"
     try:
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([executable(cmd[0]), *cmd[1:]], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
         return r.returncode == 0, r.stdout + "\n" + r.stderr
     except subprocess.TimeoutExpired:
         return False, f"error: `{' '.join(cmd)}` timed out after {int(timeout)}s (shared deadline)"

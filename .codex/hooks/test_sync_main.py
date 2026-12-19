@@ -504,10 +504,39 @@ class FeaturePreparation(SyncFixture):
         self.assertEqual(self.head(tree), commit)
         self.assertEqual(self.head(), self.github_main())
 
+    def test_cleanup_previews_and_preserves_feature_refs_and_untracked_data(self):
+        from cleanup import cleanup
+        from worktree import prepare
+        branch = "feature/cleanup"
+        _, tree, _ = prepare(self.cfg(), self.canonical, branch)
+        head = self.head(tree)
+        cleanup(self.cfg(), self.canonical, branch)
+        self.assertTrue(tree.is_dir())
+        (tree / "untracked").touch()
+        with self.assertRaisesRegex(sync_main.Blocked, "untracked"):
+            cleanup(self.cfg(), self.canonical, branch, head)
+        self.assertTrue((tree / "untracked").is_file())
+        (tree / "untracked").unlink()
+        unpublished = self.commit_in(tree, "feature.txt", "unpublished")
+        with self.assertRaisesRegex(sync_main.Blocked, "not reachable"):
+            cleanup(self.cfg(), self.canonical, branch, unpublished)
+        self.assertEqual(self.head(tree), unpublished)
+        git(self.publisher, "fetch", "-q", self.canonical, branch)
+        git(self.publisher, "merge", "--ff-only", "FETCH_HEAD")
+        git(self.publisher, "push", "-q", "origin", "main")
+        self.assertPass(self.preflight())
+        from publication import lock_verification
+        with lock_verification(tree):
+            with self.assertRaisesRegex(sync_main.Blocked, "publication verification"):
+                cleanup(self.cfg(), self.canonical, branch, unpublished)
+        cleanup(self.cfg(), self.canonical, branch, unpublished)
+        self.assertFalse(tree.exists())
+        self.assertEqual(git(self.canonical, "rev-parse", branch), unpublished)
+
     def test_refuses_occupied_path_without_creating_branch(self):
         from worktree import prepare
 
-        destination = Path(self.canonical) / ".worktrees" / "feature%2foccupied"
+        destination = Path(self.canonical).parent / ".telops-worktrees" / "integlyn-telops-simulator" / "feature%2foccupied"
         destination.mkdir(parents=True)
         (destination / "keep").touch()
         with self.assertRaisesRegex(sync_main.Blocked, "occupied"):
@@ -601,7 +630,7 @@ class CommandLineAndGate(SyncFixture):
                 self.assertEqual(p.returncode, 2, p.stderr)
         p = subprocess.run([sys.executable, "-B", os.path.join(HERE, "guard.py")], input=json.dumps(
             {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": self.canonical,
-             "tool_input": {"command": f"printf '%s' '{secret}' > {os.path.join(wt, 'key.txt')}"}}),
+             "tool_input": {"command": f"printf '%s' '{secret}' > {(Path(wt) / 'key.txt').as_posix()}"}}),
             capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 2, p.stderr)
 
@@ -616,7 +645,7 @@ class CommandLineAndGate(SyncFixture):
     def test_gate_from_feature_worktree_and_other_clone(self):
         wt = self.add_worktree("feature/w")
         self.assertNotEqual(self.guard("git switch -c feature/z origin/main", cwd=wt)[0], "deny")
-        self.assertNotEqual(self.guard(f"git -C {self.canonical} worktree add -b feature/v "
+        self.assertNotEqual(self.guard(f"git -C {Path(self.canonical).as_posix()} worktree add -b feature/v "
                                        ".worktrees/v", cwd=wt)[0], "deny")
         self.assertEqual(self.guard("git switch -c feature/z", cwd=wt)[0], "allow")  # HEAD == main
         other = os.path.join(self.base, "clone2")
@@ -627,18 +656,18 @@ class CommandLineAndGate(SyncFixture):
 
     def test_gate_follows_cd_and_dash_c(self):
         wt = self.add_worktree("feature/c")
-        verdict, msg = self.guard(f"cd {self.canonical} && git switch -c evil", cwd=wt)
+        verdict, msg = self.guard(f"cd {Path(self.canonical).as_posix()} && git switch -c evil", cwd=wt)
         self.assertEqual(verdict, "deny")
         self.assertIn("main-only", msg)
         self.assertNotEqual(self.guard("cd .worktrees/feature-c && git switch -c feature/d")[0], "deny")
         self.assertEqual(self.guard('cd "$SOMEWHERE" && git switch -c feature/e')[0], "deny")
-        self.assertEqual(self.guard(f"git -C {wt} -C .. checkout -b feature/f")[0], "deny")
-        for cmd in (f"cd {self.canonical} && bash -c 'git switch -c evil'",
-                    f"cd {self.canonical} && eval 'git switch -c evil'",
-                    f"GIT_DIR={self.canonical}/.git GIT_WORK_TREE={self.canonical} git switch -c evil",
-                    f"export GIT_DIR={self.canonical}/.git; git switch -c evil",
-                    f"git --git-dir={self.canonical}/.git switch -c evil",
-                    f"cd {self.canonical} && xargs git switch -c <<< evil",
+        self.assertEqual(self.guard(f"git -C {Path(wt).as_posix()} -C .. checkout -b feature/f")[0], "deny")
+        for cmd in (f"cd {Path(self.canonical).as_posix()} && bash -c 'git switch -c evil'",
+                    f"cd {Path(self.canonical).as_posix()} && eval 'git switch -c evil'",
+                    f"GIT_DIR={Path(self.canonical).as_posix()}/.git GIT_WORK_TREE={Path(self.canonical).as_posix()} git switch -c evil",
+                    f"export GIT_DIR={Path(self.canonical).as_posix()}/.git; git switch -c evil",
+                    f"git --git-dir={Path(self.canonical).as_posix()}/.git switch -c evil",
+                    f"cd {Path(self.canonical).as_posix()} && xargs git switch -c <<< evil",
                     "git -c alias.nb='checkout -b' nb evil main~1"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.guard(cmd, cwd=wt)[0], "deny", cmd)

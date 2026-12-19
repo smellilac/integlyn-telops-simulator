@@ -19,6 +19,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_tools import executable
+
 ENV = {
     "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
     "DOTNET_NOLOGO": "1",
@@ -32,7 +35,7 @@ def project_root(cwd):
     if env_root and os.path.isdir(env_root):
         return os.path.abspath(env_root)
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+        top = subprocess.run([executable("git"), "rev-parse", "--show-toplevel"], cwd=cwd,
                              capture_output=True, text=True, timeout=10).stdout.strip()
     except Exception:
         top = ""
@@ -81,7 +84,7 @@ def main():
         sys.exit(0)  # not scaffolded yet: conventions are decided at bootstrap
 
     subprocess.run(
-        ["dotnet", "format", "whitespace", proj_dir, "--folder",
+        [executable("dotnet"), "format", "whitespace", proj_dir, "--folder",
          "--include", os.path.relpath(path, proj_dir)],
         cwd=cwd, env=dict(os.environ, **ENV), check=True, timeout=55,
     )

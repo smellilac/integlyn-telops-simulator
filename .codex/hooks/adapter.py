@@ -9,8 +9,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from native_tools import executable
 from publication import ROOT, git, snapshot, verified_snapshot
-from sync_main import remote_identity
+from sync_main import ConfigError, load_config, remote_identity, same_path
 
 import guard
 
@@ -73,25 +74,61 @@ def block(reason):
     return 2
 
 
+def project_worktree(cwd):
+    config = load_config(ROOT / ".codex/repository.json")
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not same_path(common, Path(config["canonical"]) / ".git"):
+        raise ValueError("tool working directory is outside the configured checkout")
+    return git(cwd, "rev-parse", "--show-toplevel")
+
+
+def powershell_command(command):
+    """Ask the PowerShell parser for literal commands, without evaluating them."""
+    result = subprocess.run(
+        [executable("pwsh"), "-NoProfile", "-NonInteractive", "-File",
+         str(Path(__file__).with_name("parse-command.ps1"))],
+        input=command, encoding="utf-8", capture_output=True, timeout=10,
+    )
+    if result.returncode:
+        raise ValueError("use literal PowerShell commands and the tool's workdir field")
+    return json.loads(result.stdout)
+
+
 def main():
     data = json.load(sys.stdin)
     event = data["hook_event_name"]
     tool = data.get("tool_name")
     tool_input = data.get("tool_input", {})
     cwd = data["cwd"]
+    trusted_hook = "--trusted-hook" in sys.argv
+    top = project_worktree(cwd) if trusted_hook else None
     if event == "PreToolUse":
         if tool.startswith("mcp__"):
             method = tool.split("__")[-1]
             if method.startswith(("get_", "list_", "search_")) or method == "pull_request_read":
                 return 0
             return block("Perform GitHub publication in the shell through the repository guard.")
-        os.environ["TELOPS_PROJECT_DIR"] = str(ROOT)
         command = tool_input.get("command") or tool_input.get("patch")
-        if tool == "Bash":
+        if tool in {"Bash", "PowerShell", "exec_command"}:
             cwd = os.path.abspath(os.path.join(cwd, tool_input.get("workdir") or "."))
-            guard.shell_policy = publication_policy(command)
-            result = guard.bash_decision(command, cwd)
+            top = project_worktree(cwd) if trusted_hook else top
+            os.environ["TELOPS_PROJECT_DIR"] = str(top or ROOT)
+            if os.name == "nt":
+                commands = powershell_command(command)
+                normalized = " ; ".join(shlex.join(words) for words in commands)
+                policy = publication_policy(normalized)
+                verdicts = []
+                for words in commands:
+                    tokens = guard._strip_prefix(words)
+                    segment = shlex.join(words)
+                    verdicts.extend((policy(tokens, cwd), guard.segment_decision(tokens, segment, cwd, 0)))
+                    verdicts.extend(guard.shell_effects(segment, cwd, top or ROOT, guard.find_secret(command)))
+                result = guard._strongest(verdicts)
+            else:
+                guard.shell_policy = publication_policy(command)
+                result = guard.bash_decision(command, cwd)
         else:
+            os.environ["TELOPS_PROJECT_DIR"] = str(top or ROOT)
             result = guard._strongest([
                 ("deny", "Keep credential files outside assistant edits.") if guard._is_secret_path(path, cwd)
                 else guard.file_decision("Write", {"file_path": path, "content": added}, cwd)
@@ -108,13 +145,18 @@ def main():
         if event == "SubagentStop" and data.get("agent_type") in READ_ONLY_AGENTS:
             return 0
         top = Path(git(cwd, "rev-parse", "--show-toplevel"))
-        if top != ROOT and not verified_snapshot(top):
+        if not same_path(top, ROOT) and not verified_snapshot(top):
             print(json.dumps({"systemMessage": "Run the explicit simulator checks before publication and report any failures or blockers."}))
     return 0
 
 
-if __name__ == "__main__":
+def entrypoint():
     try:
-        sys.exit(main())
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        sys.exit(block("Simulator hook could not validate the tool input or repository state."))
+        return main()
+    except (ConfigError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        return block(f"Simulator hook could not validate the tool input or repository state ({type(error).__name__}). "
+                     "Check the worktree and use literal shell commands.")
+
+
+if __name__ == "__main__":
+    sys.exit(entrypoint())

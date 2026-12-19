@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 import adapter
 import publication
+from native_tools import executable
+from sync_main import ConfigError
 
 
 class HookTests(unittest.TestCase):
@@ -26,6 +28,36 @@ class HookTests(unittest.TestCase):
                             "dotnet ef database update", "gh pr merge 1"):
                 with self.subTest(command=command):
                     self.assertEqual(self.hook(cwd, command).returncode, 2)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows executable lookup")
+    def test_native_tool_lookup_ignores_relative_path_entries(self):
+        with tempfile.TemporaryDirectory() as installed:
+            expected = Path(installed) / "fixture-tool.exe"
+            expected.touch()
+            with patch.dict(os.environ, {"PATH": f".{os.pathsep}{installed}"}):
+                self.assertEqual(Path(executable("fixture-tool")), expected)
+                self.assertEqual(os.environ["NoDefaultCurrentDirectoryInExePath"], "1")
+
+    @unittest.skipUnless(os.name == "nt", "requires native PowerShell")
+    def test_powershell_checks_literal_paths_and_rejects_dynamic_commands(self):
+        command = r'git -C "C:\Projects\with spaces" status --short'
+        self.assertEqual(adapter.powershell_command(command),
+                         [["git", "-C", r"C:\Projects\with spaces", "status", "--short"]])
+        with tempfile.TemporaryDirectory() as cwd:
+            (Path(cwd) / ".env").write_text("FIXTURE=synthetic")
+            self.assertEqual(self.hook(cwd, "Get-Content -LiteralPath .env").returncode, 2)
+            self.assertEqual(self.hook(cwd, 'Select-String -Path .ENV -Pattern "fixture"').returncode, 2)
+            self.assertTrue(adapter.guard._is_secret_path(".NuGet/NUGET/NUGET.CONFIG", cwd))
+        self.assertEqual(self.hook(publication.ROOT, "Get-Content Env:GH_TOKEN").returncode, 2)
+        self.assertEqual(self.hook(publication.ROOT, '& $command "status"').returncode, 2)
+        self.assertEqual(self.hook(publication.ROOT, "Set-Content file.txt value").returncode, 2)
+
+    def test_invalid_trusted_configuration_blocks_the_hook(self):
+        data = {"hook_event_name": "PreToolUse", "cwd": str(publication.ROOT), "tool_name": "Bash"}
+        with (patch("adapter.load_config", side_effect=ConfigError("configuration unavailable")),
+              patch("adapter.json.load", return_value=data),
+              patch("adapter.sys.argv", ["adapter.py", "--trusted-hook"])):
+            self.assertEqual(adapter.entrypoint(), 2)
 
     def test_patch_checks_every_path_and_added_content(self):
         root = publication.ROOT
@@ -132,9 +164,9 @@ class PublicationTests(unittest.TestCase):
         actual_run = subprocess.check_output
 
         def run(cmd, **kwargs):
-            if cmd[:3] == ["gh", "pr", "create"]:
+            if Path(cmd[0]).stem == "gh" and cmd[1:3] == ["pr", "create"]:
                 return url + "/pull/1"
-            if cmd[:3] == ["gh", "pr", "view"]:
+            if Path(cmd[0]).stem == "gh" and cmd[1:3] == ["pr", "view"]:
                 return json.dumps(metadata)
             return actual_run(cmd, **kwargs)
 
@@ -163,6 +195,11 @@ class PublicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as target:
             with self.assertRaisesRegex(ValueError, "missing file"):
                 publication.export_commit(self.cwd, self.git("rev-parse", "HEAD"), Path(target))
+
+    def test_second_verification_cannot_use_the_same_worktree(self):
+        with publication.lock_verification(self.cwd):
+            with self.assertRaisesRegex(ValueError, "verification is active"):
+                publication.check(self.cwd, self.base)
 
     def test_dirty_worktree_and_wrong_base_do_not_verify(self):
         with self.assertRaisesRegex(ValueError, "merge base"):
