@@ -34,6 +34,25 @@ Use literal commands, the shell tool's workdir field, and `apply_patch` for
 edits. Run complex PowerShell through reviewed Harness entry points. If a
 hook cannot guard an operation, resolve the reported blocker before proceeding.
 
+For Windows diagnostics, use literal pipelines such as
+`Get-Command pwsh.exe,python.exe | Select-Object Name,Source | Format-Table`.
+The hook also accepts Sort-Object, Measure-Object, Where-Object with literal
+arguments, Format-List, Out-String and ConvertTo-Json as filters. Only filters
+may follow a filter. For standalone diagnostics use `$PSVersionTable`,
+`$PSVersionTable.PSVersion`, `$PWD.Path`, `$env:PATH` or `$PSHOME`.
+Keep commands that need script blocks, computed paths, assignments or
+redirection in reviewed scripts. A hook denial now includes the rejected
+category without reproducing command arguments.
+
+If a tool runs on the host but fails in the Windows sandbox, compare
+`Get-Command` results in both environments. Check that the sandbox can
+read and execute the installed tool directories. Store aliases may be
+unavailable there. Use an approved accessible PowerShell 7 installation
+and Python 3.12+ with explicit paths, keeping the sandbox enabled.
+The profile marks .git, .codex and .agents read-only at the workspace
+root. Codex rejects recursive glob patterns for read access. Open nested
+repositories as separate workspaces to apply their own root protections.
+
 For error 9009 or launcher failures, verify Codex has loaded the Windows hook
 override, PowerShell 7 can run the reviewed project scripts under the
 effective script policy, and Python 3.12+ is accessible to the Codex process.

@@ -18,7 +18,9 @@ try {
         [Console]::OutputEncoding = $utf8
         $OutputEncoding = $utf8
         $eventData = [Console]::In.ReadToEnd()
-        $eventData | & $launcher.Source @pythonArgs -I -B -X utf8 (Join-Path $PSScriptRoot 'adapter.py') --trusted-hook
+        $adapterArgs = @('--trusted-hook')
+        if ($args[0] -eq 'PreToolUse') { $adapterArgs += '--pre-tool-use' }
+        $eventData | & $launcher.Source @pythonArgs -I -B -X utf8 (Join-Path $PSScriptRoot 'adapter.py') @adapterArgs
         if ($LASTEXITCODE -eq 0) { exit 0 }
         exit 2
     }
