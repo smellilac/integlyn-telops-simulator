@@ -52,6 +52,57 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self.hook(publication.ROOT, '& $command "status"').returncode, 2)
         self.assertEqual(self.hook(publication.ROOT, "Set-Content file.txt value").returncode, 2)
 
+    @unittest.skipUnless(os.name == "nt", "requires native PowerShell")
+    def test_diagnostic_pipelines_check_every_stage(self):
+        commands = adapter.powershell_command(
+            "$PSVersionTable.PSVersion; $PWD.Path; $env:PATH; "
+            "Get-Command pwsh.exe,python.exe | Select-Object Name,Source | Sort-Object Name | Format-Table")
+        self.assertEqual(commands, [["$PSVersionTable.PSVersion"], ["$PWD.Path"], ["$env:PATH"],
+                                    ["Get-Command", "pwsh.exe", "python.exe"],
+                                    ["Select-Object", "Name", "Source"], ["Sort-Object", "Name"], ["Format-Table"]])
+        for command in ("git push --force origin work | Out-String", "gh auth token | Select-Object -First 1",
+                        "Get-Command git | Where-Object { $_ }", "Get-Command git | Select-Object $(gh auth token)",
+                        "Get-Command git | Out-String > file", "$env:GH_TOKEN", "Get-Content $env:PATH",
+                        "Get-ChildItem | Select-Object -ExpandProperty FullName | Get-Content",
+                        "Get-Command git,$(gh auth token)", "Get-Command git; Set-Content x y"):
+            with self.subTest(command=command):
+                self.assertEqual(self.hook(publication.ROOT, command, "PowerShell").returncode, 2)
+
+    @unittest.skipUnless(os.name == "nt", "requires native PowerShell")
+    def test_diagnostics_cannot_accompany_verified_push(self):
+        state = {"branch": "fix/fixture", "head": "a" * 40}
+        push = f"git push origin {state['head']}:refs/heads/{state['branch']}"
+        for command in (f"$PSHOME; {push}", f"{push}; $PSHOME"):
+            data = {"hook_event_name": "PreToolUse", "cwd": str(publication.ROOT),
+                    "tool_name": "PowerShell", "tool_input": {"command": command}}
+            with (patch("adapter.json.load", return_value=data),
+                  patch("adapter.verified_snapshot", return_value=state),
+                  patch("adapter.block", return_value=2) as blocked):
+                self.assertEqual(adapter.main(), 2)
+                self.assertIn("standalone", blocked.call_args.args[0])
+
+    @unittest.skipUnless(os.name == "nt", "requires native PowerShell")
+    def test_windows_pretool_reports_safe_json(self):
+        # A temporary export need not be a registered simulator worktree.
+        data = {"hook_event_name": "PreToolUse", "cwd": str(publication.ROOT),
+                "tool_name": "exec_command", "tool_input": {"cmd": "Get-Content Env:PRIVATE_FIXTURE"}}
+        with (patch("adapter.json.load", return_value=data),
+              patch("adapter.sys.argv", ["adapter.py", "--pre-tool-use"]),
+              patch("builtins.print") as output):
+            self.assertEqual(adapter.entrypoint(), 0)
+        decision = json.loads(output.call_args.args[0])
+        self.assertEqual(decision["decision"], "block")
+        self.assertIn("provider", decision["reason"])
+        self.assertNotIn("PRIVATE_FIXTURE", decision["reason"])
+        data.update(tool_name="apply_patch", tool_input={"patch": "*** Update File: tests/PRIVATE_FIXTURE.verified.json"})
+        with (patch("adapter.json.load", return_value=data),
+              patch("adapter.sys.argv", ["adapter.py", "--pre-tool-use"]),
+              patch("builtins.print") as output):
+            self.assertEqual(adapter.entrypoint(), 0)
+        self.assertEqual(len(output.call_args_list), 2)
+        self.assertNotIn("PRIVATE_FIXTURE", str(output.call_args_list))
+        self.assertEqual(json.loads(output.call_args.args[0])["decision"], "block")
+
     def test_invalid_trusted_configuration_blocks_the_hook(self):
         data = {"hook_event_name": "PreToolUse", "cwd": str(publication.ROOT), "tool_name": "Bash"}
         with (patch("adapter.load_config", side_effect=ConfigError("configuration unavailable")),

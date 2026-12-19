@@ -11,9 +11,8 @@ glob_scan_max_depth = 16
 
 [permissions.telops-simulator.filesystem.":workspace_roots"]
 ".git" = "read"
-"**/.git" = "read"
-"**/.codex" = "read"
-"**/.agents" = "read"
+".codex" = "read"
+".agents" = "read"
 "**/.aws" = "deny"
 "**/.env" = "deny"
 "**/.env.local" = "deny"

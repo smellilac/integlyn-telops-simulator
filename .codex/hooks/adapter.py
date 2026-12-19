@@ -69,7 +69,16 @@ def publication_policy(command):
     return decision
 
 
-def block(reason):
+class ShellRejected(ValueError):
+    """A fixed diagnostic safe to display without echoing user input."""
+
+
+def block(reason, public_reason=None):
+    if os.name == "nt" and "--pre-tool-use" in sys.argv:
+        message = public_reason or reason
+        print(message, file=sys.stderr)
+        print(json.dumps({"decision": "block", "reason": message}))
+        return 0
     print(reason, file=sys.stderr)
     return 2
 
@@ -78,7 +87,7 @@ def project_worktree(cwd):
     config = load_config(ROOT / ".codex/repository.json")
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not same_path(common, Path(config["canonical"]) / ".git"):
-        raise ValueError("tool working directory is outside the configured checkout")
+        raise ShellRejected("Use a workdir in the configured simulator checkout or its worktrees.")
     return git(cwd, "rev-parse", "--show-toplevel")
 
 
@@ -90,7 +99,17 @@ def powershell_command(command):
         input=command, encoding="utf-8", capture_output=True, timeout=10,
     )
     if result.returncode:
-        raise ValueError("use literal PowerShell commands and the tool's workdir field")
+        reasons = {
+            10: "Use valid PowerShell without script blocks or traps.",
+            11: "Use simple foreground pipelines. Use workdir instead of changing directory.",
+            12: "Redirection is unsupported. Use apply_patch for edits.",
+            13: "Use a literal command or a supported standalone diagnostic variable.",
+            14: "Unsupported command. Use a project tool, read cmdlet or supported pipeline filter.",
+            15: "Use literal arguments. Script blocks, substitutions and dynamic arguments are unsupported.",
+            16: "Use filesystem paths. PowerShell provider paths can expose credentials.",
+            17: "Only diagnostic filters may follow a filter. Pass literal paths to readers separately.",
+        }
+        raise ShellRejected("PowerShell: " + reasons.get(result.returncode, "Parser failed. Check PowerShell 7 and script policy."))
     return json.loads(result.stdout)
 
 
@@ -108,7 +127,7 @@ def main():
             if method.startswith(("get_", "list_", "search_")) or method == "pull_request_read":
                 return 0
             return block("Perform GitHub publication in the shell through the repository guard.")
-        command = tool_input.get("command") or tool_input.get("patch")
+        command = tool_input.get("command") or tool_input.get("patch") or tool_input.get("cmd")
         if tool in {"Bash", "PowerShell", "exec_command"}:
             cwd = os.path.abspath(os.path.join(cwd, tool_input.get("workdir") or "."))
             top = project_worktree(cwd) if trusted_hook else top
@@ -137,7 +156,16 @@ def main():
         if result:
             kind, reason = result
             prefix = "Requires explicit human handling: " if kind == "ask" else "Repository guard: "
-            return block(prefix + reason)
+            # Guard messages can contain arbitrary paths and arguments. Only expose fixed guidance.
+            if "credential" in reason.lower() or "secret" in reason.lower():
+                guidance = "Possible credential access or secret content. Exclude sensitive data."
+            elif "publication" in reason.lower() or "push" in reason.lower():
+                guidance = "Use the documented verification and publication workflow."
+            elif tool == "apply_patch":
+                guidance = "Check protected paths, approved snapshots and worktree boundaries."
+            else:
+                guidance = "Restricted shell operation. Check repository rules and use a scoped command."
+            return block(prefix + reason, prefix + guidance)
     elif event == "PostToolUse":
         if any(path.endswith(".cs") for path, _ in patch_files(tool_input.get("command") or tool_input.get("patch"))):
             print(json.dumps({"systemMessage": "Apply the scoped C# whitespace formatter in the sandbox."}))
@@ -153,6 +181,8 @@ def main():
 def entrypoint():
     try:
         return main()
+    except ShellRejected as error:
+        return block(str(error))
     except (ConfigError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         return block(f"Simulator hook could not validate the tool input or repository state ({type(error).__name__}). "
                      "Check the worktree and use literal shell commands.")
