@@ -14,11 +14,13 @@ def prepare(cfg, cwd, branch, allow_outdated_base=False):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]*", branch) or branch in {"main", "master", cfg["base"]}:
         raise Blocked("use a lowercase feature branch name")
 
+    canonical = Path(cfg["canonical"])
+    if not same_path(cwd, canonical):
+        raise Blocked(f"run worktree setup from the canonical checkout: {canonical}")
     report = run_preflight(cfg, cwd, detect_feature=False)
     if report["result"] != "PASS":
         raise Blocked(format_report(report))
 
-    canonical = Path(cfg["canonical"])
     git = Git(canonical, [])
     ref = f"refs/heads/{branch}"
     if git.out("check-ref-format", ref) is None:
@@ -43,17 +45,24 @@ def prepare(cfg, cwd, branch, allow_outdated_base=False):
                 raise Blocked("registered worktree is missing or inconsistent. Preserve it and ask the owner to repair it.")
             return report, tree, "reused"
 
-    parent = canonical / ".worktrees"
+    parent = canonical.parent / ".telops-worktrees" / canonical.name
     tree = parent / branch.replace("/", "%2f")
-    if parent.is_symlink() or tree.exists() or tree.is_symlink():
+    if parent.resolve() != parent or tree.exists() or tree.is_symlink():
         raise Blocked(f"worktree destination is occupied or linked ({tree})")
     if existing:
         args = [str(tree), branch]
     else:
         args = ["--no-track", "-b", branch, str(tree), report["github_main"]]
-    code, _, error = git.run("worktree", "add", *args)
+    code, _, error = git.run("worktree", "add", "--relative-paths", *args)
     if code:
-        raise Blocked(f"worktree creation failed ({error}). Retry after inspecting Git's worktree list.")
+        raise Blocked(f"worktree creation failed ({error}). Git 2.48+ with relative worktree "
+                      "support is required. Inspect Git's worktree list before retrying.")
+    linked = Git(tree, [])
+    if (not same_path(linked.out("rev-parse", "--show-toplevel"), tree)
+            or linked.out("symbolic-ref", "HEAD") != ref
+            or not same_path(linked.out("rev-parse", "--path-format=absolute", "--git-common-dir"),
+                             canonical / ".git")):
+        raise Blocked(f"worktree creation could not be verified: {tree}. Inspect it before retrying.")
     return report, tree, "recovered" if existing else "created"
 
 

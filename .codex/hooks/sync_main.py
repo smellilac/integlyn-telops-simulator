@@ -50,6 +50,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_tools import executable
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(os.path.dirname(HERE), "repository.json")
 NETWORK_TIMEOUT = 60
@@ -143,7 +146,7 @@ class Git:
                 return 124, "", "time budget exhausted"
             timeout = min(timeout, remaining)
         try:
-            r = subprocess.run(["git", *args], cwd=self.cwd, capture_output=True, text=True,
+            r = subprocess.run([executable("git"), *args], cwd=self.cwd, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", env=git_env(), timeout=timeout,
                                stdin=subprocess.DEVNULL)
             return r.returncode, r.stdout.strip(), r.stderr.strip()
@@ -179,7 +182,8 @@ def remote_identity(url):
         host = "github.com" if host == "ssh.github.com" else host
         return (host, m.group(2).lower(), m.group(3).lower())
     if url.startswith("file://"):
-        url = url[len("file://"):]
+        from urllib.request import url2pathname
+        url = url2pathname(url[len("file://"):])
     if url and (os.path.isabs(url) or re.match(r"[A-Za-z]:[\\/]", url)):
         return ("path", os.path.normcase(os.path.realpath(url)))
     return ("url", url) if url else None  # other transports: exact match only
@@ -195,7 +199,7 @@ def classify_failure(stderr):
 
 def parse_worktrees(text):
     trees, cur = [], None
-    for line in (text or "").splitlines():
+    for line in (text.split("\0") if "\0" in text else text.splitlines()):
         if line.startswith("worktree "):
             cur = {"path": line[len("worktree "):], "branch": None, "head": None, "detached": False}
             trees.append(cur)
@@ -209,6 +213,8 @@ def parse_worktrees(text):
             cur["detached"] = True
         elif line == "bare":
             cur["bare"] = True
+        elif line == "locked" or line.startswith("locked "):
+            cur["locked"] = True
         elif line.startswith("prunable"):
             cur["prunable"] = True
     return trees
@@ -247,7 +253,10 @@ def run_preflight(cfg, cwd, mode="sync", feature=None, detect_feature=True, allo
         _classify_cwd(cwd, common, cfg, rep, g)
         if detect_feature and feature is None and rep["cwd_role"] == "linked-worktree":
             feature = rep.get("cwd_branch")
-        trees = parse_worktrees(g.out("worktree", "list", "--porcelain"))
+        listing = g.out("worktree", "list", "--porcelain", "-z")
+        if listing is None:
+            raise Blocked("cannot read registered worktrees")
+        trees = parse_worktrees(listing)
         rep["worktrees"] = [{"path": t["path"], "branch": t["branch"] or ("(detached)" if t["detached"] else None),
                              "canonical": same_path(t["path"], canonical)} for t in trees]
         _sync(g, cfg, rep, mode, trees)
@@ -467,7 +476,7 @@ def _feature(g, cfg, rep, feature, trees, allow_outdated_base):
             info["worktree"] = t["path"]
             if os.path.isdir(t["path"]):
                 st = Git(t["path"], g.log, deadline=g.deadline).out("status", "--porcelain=v1", "--untracked-files=normal")
-                info["uncommitted_changes"] = len(st.splitlines()) if st else 0
+                info["uncommitted_changes"] = len(st.splitlines()) if st is not None else None
     info["merge_base"] = g.out("merge-base", sha, tracking)
     counts = g.out("rev-list", "--left-right", "--count", f"{sha}...{tracking}")
     if not counts or not info["merge_base"]:

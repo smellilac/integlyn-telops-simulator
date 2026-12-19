@@ -80,6 +80,9 @@ import re
 import shlex
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_tools import executable
 import tempfile
 import time
 
@@ -181,7 +184,7 @@ def ask(msg):
 
 def _git(cwd, *args):
     try:
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([executable("git"), "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
         return r.stdout if r.returncode == 0 else ""
     except Exception:
         return ""
@@ -197,6 +200,8 @@ def project_root(cwd):
 
 def _cmd_name(tok):
     name = os.path.basename(tok)
+    if os.name == "nt":
+        return re.sub(r"\.(exe|cmd|bat|ps1)$", "", name.lower())
     return name[:-4].lower() if name.lower().endswith(".exe") else name
 
 
@@ -364,7 +369,7 @@ def _env_split_strings(toks):
 def _inside(path, root):
     try:
         real_root = os.path.realpath(root)
-        return os.path.commonpath([os.path.realpath(path), real_root]) == real_root
+        return os.path.normcase(os.path.commonpath([os.path.realpath(path), real_root])) == os.path.normcase(real_root)
     except ValueError:  # different drives
         return False
 
@@ -397,9 +402,10 @@ def _git_subcommand(toks):
 
 def _is_secret_path(tok, cwd):
     t = os.path.expanduser(tok).replace("\\", "/")
-    if CREDENTIAL_PATH_RX.search(t.rstrip("/")) or CREDENTIAL_PATH_RX.search(t):
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    if re.search(CREDENTIAL_PATH_RX.pattern, t.rstrip("/"), CREDENTIAL_PATH_RX.flags | flags):
         return True
-    return bool(SECRET_FILE_RX.search(t)) and os.path.exists(os.path.join(cwd, t))
+    return bool(re.search(SECRET_FILE_RX.pattern, t, SECRET_FILE_RX.flags | flags)) and os.path.exists(os.path.join(cwd, t))
 
 
 # ------------------------------------------------------------- bash rules
@@ -449,6 +455,7 @@ def check_push(rest, cwd):
 def _looks_like_repository_location(dest):
     """A URL, scp-style address or filesystem path, as opposed to a remote name."""
     return bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", dest) or re.match(r"^[^/\s]+@[^:/\s]+:", dest)
+                or os.path.isabs(dest) or re.match(r"^[A-Za-z]:", dest)
                 or dest.startswith(("/", "./", "../", "~")) or dest in (".", ".."))
 
 
@@ -711,7 +718,7 @@ def _remaining(deadline):
 
 def _run_git(cwd, deadline, *args):
     """(returncode, stdout, stderr) within the gate's deadline; raises when it is spent."""
-    r = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+    r = subprocess.run([executable("git"), "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=min(10, _remaining(deadline)))
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
@@ -895,7 +902,7 @@ def segment_decision(toks, seg, cwd, depth):
     args = [t for t in toks[1:] if not t.startswith("-")]
     if head in COPIERS:
         args = args[:-1]  # the destination may legitimately be e.g. a new .env
-    if (head in READERS or head in COPIERS) and any(_is_secret_path(t, cwd) for t in args):
+    if (head in READERS or head in COPIERS or head in {"get-content", "select-string"}) and any(_is_secret_path(t, cwd) for t in args):
         return "deny", ("reading or copying a secret/credential file or store (.env, secrets.json, keys, "
                         "~/.ssh, ~/.config/gh, cloud CLI configs, user-secrets) can expose credentials.")
     return None
@@ -968,7 +975,7 @@ class _Op(str):
 
 def _unquote(tok):
     try:
-        return "".join(shlex.split(tok)) if any(q in tok for q in "'\"\\") else tok
+        return "".join(shlex.split(tok)) if any(q in tok for q in ("'\"" if os.name == "nt" else "'\"\\")) else tok
     except ValueError:
         return tok.strip("\"'")
 
@@ -1006,7 +1013,7 @@ def _resolve(base, p):
         cut = min([p.index(c) for c in "*?[" if c in p], default=-1)
         if cut >= 0:
             p = os.path.dirname(p[:cut]) or "."
-    if not p or any(c in p for c in "$`") or (base is None and not p.startswith(("/", "~"))):
+    if not p or any(c in p for c in "$`") or (base is None and not (os.path.isabs(p) or p.startswith("~"))):
         return None
     return os.path.abspath(os.path.join(base or "/", os.path.expanduser(p)))
 
@@ -1075,7 +1082,7 @@ def _git_ignored(path, root):
     while d and not os.path.isdir(d) and os.path.dirname(d) != d:
         d = os.path.dirname(d)
     try:
-        return subprocess.run(["git", "check-ignore", "-q", path], cwd=d if os.path.isdir(d) else root,
+        return subprocess.run([executable("git"), "check-ignore", "-q", path], cwd=d if os.path.isdir(d) else root,
                               capture_output=True, timeout=10).returncode == 0
     except Exception:
         return False  # cannot prove it is ignored: treat as tracked
@@ -1212,7 +1219,7 @@ def shell_effects(cmd, cwd, root, secret_label):
                 targets += _write_targets(prog, toks[1:])
         for word, content in targets:
             path = _resolve(eff, word)
-            if not path or path == "/dev" or path.startswith("/dev/"):
+            if not path or word == "/dev" or word.startswith("/dev/"):
                 continue
             via = prog or "a redirection"
             if _inside(path, root):
@@ -1233,13 +1240,13 @@ def file_decision(tool, ti, cwd):
         return None
     root = project_root(cwd)
     path = os.path.abspath(os.path.join(cwd, fp))
-    rel = os.path.relpath(path, root).replace("\\", "/")
     if not _inside(path, root):
         if _allowed_outside(path):
             return None  # temp/scratch directories
         return "ask", (f"{path} is outside this repository. Do not modify other repositories (for "
                        "example integlyn-telops, whose shared contracts are read-only here) or "
                        "global Codex settings without the human's explicit approval.")
+    rel = os.path.relpath(path, root).replace("\\", "/")
     if tool == "Write":
         new_text = ti.get("content") or ""
     elif tool == "MultiEdit":

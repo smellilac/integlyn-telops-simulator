@@ -34,11 +34,12 @@ glob_scan_max_depth = 16
 enabled = false
 
 [[hooks.PreToolUse]]
-matcher = "^(Bash|apply_patch|mcp__.*github__.*)$"
+matcher = "^(Bash|PowerShell|exec_command|apply_patch|mcp__.*github__.*)$"
 
 [[hooks.PreToolUse.hooks]]
 type = "command"
-command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+command = 'python3 -I -B /mnt/c/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/adapter.py --trusted-hook || exit 2'
+command_windows = 'C:/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/run-hook.cmd PreToolUse'
 timeout = 35
 
 [[hooks.PostToolUse]]
@@ -46,19 +47,22 @@ matcher = "^apply_patch$"
 
 [[hooks.PostToolUse.hooks]]
 type = "command"
-command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+command = 'python3 -I -B /mnt/c/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/adapter.py --trusted-hook || exit 2'
+command_windows = 'C:/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/run-hook.cmd'
 timeout = 300
 
 [[hooks.Stop]]
 
 [[hooks.Stop.hooks]]
 type = "command"
-command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+command = 'python3 -I -B /mnt/c/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/adapter.py --trusted-hook || exit 2'
+command_windows = 'C:/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/run-hook.cmd'
 timeout = 900
 
 [[hooks.SubagentStop]]
 
 [[hooks.SubagentStop.hooks]]
 type = "command"
-command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+command = 'python3 -I -B /mnt/c/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/adapter.py --trusted-hook || exit 2'
+command_windows = 'C:/Users/dmitrii/Projects/integlyn-telops-simulator/.codex/hooks/run-hook.cmd'
 timeout = 900

@@ -23,6 +23,7 @@ Not a quality gate: run it when changing the hooks.
 import hashlib
 import json
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
@@ -196,7 +197,7 @@ class GuardWrappers(GuardCase):
         self.expect("deny", [
             "git branch -D old && git push --force origin feature",
             "find . -delete; rm -rf build",
-            f"echo x > {self.sibling}/f && git reset --hard",
+            f"echo x > {Path(self.sibling).as_posix()}/f && git reset --hard",
         ])
 
 
@@ -221,7 +222,7 @@ class GuardShellWrites(GuardCase):
         ])
 
     def test_cleaning_build_output_allowed(self):
-        self.expect("allow", ["rm -r bin obj", "mkdir -p obj/tmp", f"cp src/A.cs {self.scratch}/A.cs"])
+        self.expect("allow", ["rm -r bin obj", "mkdir -p obj/tmp", f"cp src/A.cs {Path(self.scratch).as_posix()}/A.cs"])
 
     def test_protected_project_files_ask(self):
         self.write("tests/Snap/Api.received.json", "{}")
@@ -235,23 +236,23 @@ class GuardShellWrites(GuardCase):
 
     def test_writes_outside_repository_ask(self):
         self.expect("ask", [
-            f"echo x > {self.sibling}/docs/business/BS-001.md",
-            f"cp README.md {self.sibling}/README.md",
-            f"sed -i s/a/b/ {self.sibling}/f.md",
-            f"touch {self.sibling}/x", f"mkdir -p {self.sibling}/new",
-            f"cd {self.sibling} && echo x > f.txt",
-            f"ls | tee {self.sibling}/out.txt",
-            f"bash -c 'echo x > {self.sibling}/f'",
-            f"find . -name a.md -exec cp {{}} {self.sibling}/ \\;",
-            f"sed -i s/a/b/ {self.sibling}/docs/*.md", f"rm {self.sibling}/*.tmp",
-            f"find {self.sibling} -name '*.md' -exec sed -i s/a/b/ {{}} +",
-            f"find {self.sibling} -exec touch {{}} \\;",
+            f"echo x > {Path(self.sibling).as_posix()}/docs/business/BS-001.md",
+            f"cp README.md {Path(self.sibling).as_posix()}/README.md",
+            f"sed -i s/a/b/ {Path(self.sibling).as_posix()}/f.md",
+            f"touch {Path(self.sibling).as_posix()}/x", f"mkdir -p {Path(self.sibling).as_posix()}/new",
+            f"cd {Path(self.sibling).as_posix()} && echo x > f.txt",
+            f"ls | tee {Path(self.sibling).as_posix()}/out.txt",
+            f"bash -c 'echo x > {Path(self.sibling).as_posix()}/f'",
+            f"find . -name a.md -exec cp {{}} {Path(self.sibling).as_posix()}/ \\;",
+            f"sed -i s/a/b/ {Path(self.sibling).as_posix()}/docs/*.md", f"rm {Path(self.sibling).as_posix()}/*.tmp",
+            f"find {Path(self.sibling).as_posix()} -name '*.md' -exec sed -i s/a/b/ {{}} +",
+            f"find {Path(self.sibling).as_posix()} -exec touch {{}} \\;",
         ])
 
     def test_temp_and_device_writes_allowed(self):
         self.expect("allow", [
-            f"dotnet test --project t.csproj > {self.scratch}/out.log 2>&1",
-            f"echo x | tee {self.scratch}/x.txt", "echo x > /dev/null", "cmd 2>/dev/null",
+            f"dotnet test --project t.csproj > {Path(self.scratch).as_posix()}/out.log 2>&1",
+            f"echo x | tee {Path(self.scratch).as_posix()}/x.txt", "echo x > /dev/null", "cmd 2>/dev/null",
         ])
 
 
@@ -259,7 +260,7 @@ class GuardOtherRepositories(GuardCase):
     """Git writes in other repositories (confirmed gap); reads stay allowed."""
 
     def test_git_writes_elsewhere_ask(self):
-        s = self.sibling
+        s = Path(self.sibling).as_posix()
         self.expect("ask", [
             f"git -C {s} commit -m x", f"git -C {s} push origin feature", f"git -C {s} fetch",
             f"cd {s} && git add -A", f"pushd {s} && git checkout -b x",
@@ -273,7 +274,7 @@ class GuardOtherRepositories(GuardCase):
         ])
 
     def test_reading_central_repository_allowed(self):
-        s = self.sibling
+        s = Path(self.sibling).as_posix()
         self.expect("allow", [
             f"git -C {s} show HEAD:docs/business/README.md", f"git -C {s} log --oneline -3",
             f"git -C {s} rev-parse HEAD", f"git -C {s} diff --quiet HEAD -- docs/",
@@ -285,7 +286,7 @@ class GuardOtherRepositories(GuardCase):
         ])
 
     def test_write_forms_of_listing_subcommands_still_ask(self):
-        s = self.sibling
+        s = Path(self.sibling).as_posix()
         self.expect("ask", [
             f"git -C {s} branch new-branch", f"git -C {s} remote add x https://example.com/r.git",
             f"git -C {s} config user.name x", f"git -C {s} tag v1", f"git -C {s} stash push",
