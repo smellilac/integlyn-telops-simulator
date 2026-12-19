@@ -1,0 +1,176 @@
+"""Exercise Codex hook payloads without invoking GitHub, .NET or Docker."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import adapter
+import publication
+
+
+class HookTests(unittest.TestCase):
+    def hook(self, cwd, command, tool="Bash", event="PreToolUse", **fields):
+        data = {"cwd": str(cwd), "hook_event_name": event, "tool_name": tool,
+                "tool_input": {"command": command}, **fields}
+        return subprocess.run([sys.executable, "-B", str(Path(adapter.__file__))],
+                              input=json.dumps(data), text=True, capture_output=True, timeout=30)
+
+    def test_shell_guard_allows_reads_and_blocks_forced_push_and_secret_dump(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            self.assertEqual(self.hook(cwd, "git status --short").returncode, 0)
+            for command in ("git push --force origin work", "gh auth token",
+                            "dotnet ef database update", "gh pr merge 1"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.hook(cwd, command).returncode, 2)
+
+    def test_patch_checks_every_path_and_added_content(self):
+        root = publication.ROOT
+        good = "*** Begin Patch\n*** Add File: docs/example.md\n+Example\n*** End Patch"
+        self.assertEqual(self.hook(root, good, "apply_patch").returncode, 0)
+        protected = good.replace("*** End Patch", "*** Add File: tests/demo.verified.json\n+{}\n*** End Patch")
+        self.assertEqual(self.hook(root, protected, "apply_patch").returncode, 2)
+        move = "*** Begin Patch\n*** Update File: docs/foo.md\n*** Move to: src/obj/generated.cs\n@@\n-a\n+b\n*** End Patch"
+        self.assertEqual(self.hook(root, move, "apply_patch").returncode, 2)
+        self.assertEqual(self.hook(root, "bad patch", "apply_patch").returncode, 2)
+
+    def test_stop_requests_explicit_verification_in_feature_tree(self):
+        data = {"hook_event_name": "Stop", "cwd": "/tmp"}
+        with (patch("adapter.json.load", return_value=data),
+              patch("adapter.git", return_value="/tmp"),
+              patch("adapter.verified_snapshot", return_value=None),
+              patch("builtins.print") as output):
+            self.assertEqual(adapter.main(), 0)
+        self.assertIn("explicit simulator checks", output.call_args.args[0])
+
+    def test_subagent_stop_releases_project_reviewers_only(self):
+        data = {"hook_event_name": "SubagentStop", "cwd": "/tmp", "agent_type": "security-reviewer"}
+        with (patch("adapter.json.load", return_value=data),
+              patch("adapter.git", return_value="/tmp") as git,
+              patch("adapter.verified_snapshot", return_value=None),
+              patch("builtins.print")):
+            self.assertEqual(adapter.main(), 0)
+            git.assert_not_called()
+            data["agent_type"] = "worker"
+            self.assertEqual(adapter.main(), 0)
+            git.assert_called_once()
+
+    def test_format_reminder_for_patch_target(self):
+        run = self.hook("/tmp", "*** Add File: A.cs\n+x", "apply_patch", event="PostToolUse")
+        self.assertEqual(run.returncode, 0)
+        self.assertIn("whitespace formatter", json.loads(run.stdout)["systemMessage"])
+
+    def test_publication_tools_use_shell_gate(self):
+        for command, tool in (("gh api --method POST repos/fixture/pulls", "Bash"),
+                              ("ignored", "mcp__github__create_pull_request")):
+            self.assertEqual(self.hook(publication.ROOT, command, tool).returncode, 2)
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cwd = Path(temp.name)
+        self.git("init", "--initial-branch=chore/fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.name", "Fixture")
+        self.commit("base.md")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("remote", "add", "origin", "https://github.com/smellilac/integlyn-telops-simulator")
+        self.commit("feature.md")
+
+    def git(self, *args):
+        return publication.git(self.cwd, *args)
+
+    def commit(self, path):
+        (self.cwd / path).write_text("fixture")
+        self.git("add", path)
+        self.git("commit", "-m", path)
+
+    def decision(self, command):
+        with patch.object(adapter.guard, "shell_policy", adapter.publication_policy(command)):
+            return adapter.guard.bash_decision(command, self.cwd)
+
+    def test_failed_checks_block_push_and_pr_creation(self):
+        push = f"git push origin {self.git('rev-parse', 'HEAD')}:refs/heads/chore/fixture"
+        with patch("publication.run_checks", side_effect=ValueError("test failed")):
+            with self.assertRaisesRegex(ValueError, "test failed"):
+                publication.check(self.cwd, self.base)
+        self.assertIn("publication verification", self.decision(push)[1])
+        with self.assertRaisesRegex(ValueError, "no publication verification"):
+            publication.open_pr(self.cwd, "Title", Path("/tmp/fixture"))
+        publication.check(self.cwd, self.base)
+        self.assertIsNone(self.decision(push))
+        for command in (f"bash -c '{push}'",
+                        "bash -c 'gh pr create --title fixture'",
+                        "bash -c 'gh pr new --title fixture'",
+                        "bash -c 'gh api --method POST repos/fixture/pulls'"):
+            self.assertEqual(self.decision(command)[0], "deny")
+        self.commit("more.md")
+        self.assertIn("publication verification", self.decision(push)[1])
+
+    def test_pr_verifies_remote_before_and_after_creation(self):
+        publication.check(self.cwd, self.base)
+        head = self.git("rev-parse", "HEAD")
+        url = "https://github.com/smellilac/integlyn-telops-simulator"
+        remote = f"{head}\trefs/heads/chore/fixture"
+        actual_git = publication.git
+        metadata = {"state": "OPEN", "isDraft": False, "isCrossRepository": False,
+                    "headRefOid": head, "headRefName": "chore/fixture", "baseRefName": "main"}
+
+        def github_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--get-url"):
+                return url
+            if args[:2] == ("ls-remote", "--exit-code"):
+                return remote
+            return actual_git(cwd, *args)
+
+        actual_run = subprocess.check_output
+
+        def run(cmd, **kwargs):
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return url + "/pull/1"
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return json.dumps(metadata)
+            return actual_run(cmd, **kwargs)
+
+        with (patch("publication.git", side_effect=github_git),
+              patch("publication.subprocess.check_output", side_effect=run)):
+            publication.open_pr(self.cwd, "Fixture title", Path("/tmp/body"))
+            metadata["headRefOid"] = self.base
+            with self.assertRaisesRegex(ValueError, "PR does not match"):
+                publication.open_pr(self.cwd, "Fixture title", Path("/tmp/body"))
+            remote = f"{self.base}\trefs/heads/chore/fixture"
+            with self.assertRaisesRegex(ValueError, "head differs"):
+                publication.open_pr(self.cwd, "Fixture title", Path("/tmp/body"))
+
+    def test_app_checks_ignore_interactive_filters_and_block_failed_checks(self):
+        env = {"TELOPS_VERIFY_SKIP_DOCKER": "1", "TELOPS_VERIFY_TEST_FILTER": "--exclude-fixture"}
+        with (patch.dict(os.environ, env),
+              patch("publication.verify.application_checks", return_value=False) as checks):
+            with self.assertRaisesRegex(ValueError, "applicable"):
+                publication.run_checks(self.cwd, ["src/Fixture.cs"])
+        self.assertTrue(env.keys().isdisjoint(checks.call_args.args[1]))
+
+    def test_commit_export_cannot_hide_a_tracked_file(self):
+        (self.cwd / ".gitattributes").write_text("feature.md export-ignore\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-m", "fixture export attribute")
+        with tempfile.TemporaryDirectory() as target:
+            with self.assertRaisesRegex(ValueError, "missing file"):
+                publication.export_commit(self.cwd, self.git("rev-parse", "HEAD"), Path(target))
+
+    def test_dirty_worktree_and_wrong_base_do_not_verify(self):
+        with self.assertRaisesRegex(ValueError, "merge base"):
+            publication.check(self.cwd, "wrong")
+        (self.cwd / "untracked").touch()
+        with self.assertRaisesRegex(ValueError, "clean"):
+            publication.check(self.cwd, self.base)
+
+
+if __name__ == "__main__":
+    unittest.main()

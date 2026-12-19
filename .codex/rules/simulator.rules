@@ -1,0 +1,12 @@
+# These rules supplement the project guard. They grant no sandbox exceptions.
+prefix_rule(pattern = ["git", "reset", "--hard"], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden")
+prefix_rule(pattern = ["gh", "repo", "delete"], decision = "forbidden")
+prefix_rule(pattern = ["gh", "auth", "token"], decision = "forbidden")
+prefix_rule(pattern = ["docker", "push"], decision = "forbidden")
+prefix_rule(pattern = ["dotnet", "nuget", "push"], decision = "forbidden")
+prefix_rule(pattern = ["dotnet", "ef", "database", "drop"], decision = "forbidden")
+prefix_rule(pattern = ["git", ["commit", "push", "switch", "checkout", "merge", "rebase", "cherry-pick", "revert", "stash", "tag"]], decision = "prompt")
+prefix_rule(pattern = ["git", "worktree", ["add", "remove"]], decision = "prompt")
+prefix_rule(pattern = ["gh", "pr", ["create", "edit", "comment"]], decision = "prompt")
