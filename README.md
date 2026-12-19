@@ -1,3 +1,5 @@
-# Integlyn TelOps Customer Systems Simulator
+# Integlyn TelOps Simulator
 
-Simulates external customer systems for TelOps integration testing and demonstrations using synthetic data.
+Simulator tooling for TelOps development and testing. The repository currently
+contains the engineering harness. See [AGENTS.md](AGENTS.md) for the development
+workflow and documentation.

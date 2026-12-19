@@ -1,0 +1,64 @@
+# The local profile supplements managed restrictions. Approval still applies
+# to networked and otherwise out-of-sandbox operations.
+approval_policy = "on-request"
+default_permissions = "telops-simulator"
+
+[permissions.telops-simulator]
+extends = ":workspace"
+
+[permissions.telops-simulator.filesystem]
+glob_scan_max_depth = 16
+
+[permissions.telops-simulator.filesystem.":workspace_roots"]
+".git" = "read"
+"**/.git" = "read"
+"**/.codex" = "read"
+"**/.agents" = "read"
+"**/.aws" = "deny"
+"**/.env" = "deny"
+"**/.env.local" = "deny"
+"**/.env.production" = "deny"
+"**/.env.staging" = "deny"
+"**/.env.development" = "deny"
+"**/.env.test" = "deny"
+"**/secrets.json" = "deny"
+"**/*.secrets.json" = "deny"
+"**/*.pfx" = "deny"
+"**/*.p12" = "deny"
+"**/*.key" = "deny"
+"**/*.pem" = "deny"
+"**/id_rsa" = "deny"
+"**/id_ed25519" = "deny"
+
+[permissions.telops-simulator.network]
+enabled = false
+
+[[hooks.PreToolUse]]
+matcher = "^(Bash|apply_patch|mcp__.*github__.*)$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+timeout = 35
+
+[[hooks.PostToolUse]]
+matcher = "^apply_patch$"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+timeout = 300
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+timeout = 900
+
+[[hooks.SubagentStop]]
+
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "python3 -I -B \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/adapter.py\""
+timeout = 900

@@ -1,0 +1,14 @@
+{
+  "$comment": "Canonical checkout and origin for the simulator engineering harness.",
+  "repository": "integlyn-telops-simulator",
+  "remote": {
+    "name": "origin",
+    "url": "https://github.com/smellilac/integlyn-telops-simulator"
+  },
+  "baseBranch": "main",
+  "canonicalCheckout": {
+    "windows": "C:\\Users\\dmitrii\\Projects\\integlyn-telops-simulator",
+    "wsl": "/mnt/c/Users/dmitrii/Projects/integlyn-telops-simulator",
+    "role": "main-only"
+  }
+}
