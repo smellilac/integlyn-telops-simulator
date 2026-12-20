@@ -8,7 +8,7 @@ try {
         @{ Name = 'uv.exe'; Arguments = @('run', '--offline', '--no-python-downloads', '--no-project', '--python', '>=3.12', 'python') }
     )
     foreach ($candidate in $candidates) {
-        $launcher = Get-Command $candidate.Name -CommandType Application -ErrorAction SilentlyContinue
+        $launcher = Get-Command $candidate.Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (!$launcher) { continue }
         $pythonArgs = $candidate.Arguments
         & $launcher.Source @pythonArgs -I -B -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>$null

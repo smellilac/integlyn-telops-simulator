@@ -91,6 +91,53 @@ def project_worktree(cwd):
     return git(cwd, "rev-parse", "--show-toplevel")
 
 
+BASH_CHECKS = {
+    "git status --short", "git diff --check", "git branch --show-current",
+    "git rev-parse --show-toplevel", "docker version", "python3 --version",
+    "python3 -I -B .codex/hooks/check_suites.py", "python3 -I -B .codex/hooks/verify.py",
+}
+
+
+def windows_commands(command):
+    commands = powershell_command(command)
+    for words in commands:
+        if guard._cmd_name(words[0]) == "bash":
+            if (len(commands) != 1 or len(words) != 3 or words[1] not in {"-c", "-lc"}
+                    or words[2] not in BASH_CHECKS):
+                raise ShellRejected("Use a single documented Bash diagnostic or test command.")
+            return [words[2].split()]
+    return commands
+
+
+def patch_decision(command, cwd, trusted):
+    target = None
+    verdicts = []
+    for path, added in patch_files(command):
+        absolute = Path(cwd, path).absolute()
+        if trusted:
+            # Resolve the address against the session, then check the registered
+            # tree independently. New directories need not exist yet.
+            parent = next((p for p in absolute.parents if p.exists()), absolute)
+            root = Path(project_worktree(parent))
+            branch = git(root, "symbolic-ref", "--short", "HEAD")
+            canonical = Path(load_config(ROOT / ".codex/repository.json")["canonical"])
+            external = canonical.parent / ".telops-worktrees" / canonical.name
+            expected = external / branch.replace("/", "%2f")
+            if (branch in {"main", "master"} or root != expected or root.resolve() != root
+                    or not guard._inside(absolute, root) or ".." in absolute.parts
+                    or (target is not None and target != root)):
+                raise ShellRejected("Target one registered simulator feature worktree.")
+            relative = absolute.relative_to(root)
+            if any(part.lower() == ".git" for part in relative.parts):
+                raise ShellRejected("Use approved Git operations for repository metadata.")
+            target = root
+            os.environ["TELOPS_PROJECT_DIR"] = str(root)
+        if guard._is_secret_path(path, cwd) or guard._is_secret_path(str(absolute.resolve()), cwd):
+            return "deny", "Keep credential files outside assistant edits."
+        verdicts.append(guard.file_decision("Write", {"file_path": str(absolute), "content": added}, cwd))
+    return guard._strongest(verdicts)
+
+
 def powershell_command(command):
     """Ask the PowerShell parser for literal commands, without evaluating them."""
     result = subprocess.run(
@@ -133,7 +180,7 @@ def main():
             top = project_worktree(cwd) if trusted_hook else top
             os.environ["TELOPS_PROJECT_DIR"] = str(top or ROOT)
             if os.name == "nt":
-                commands = powershell_command(command)
+                commands = windows_commands(command)
                 normalized = " ; ".join(shlex.join(words) for words in commands)
                 policy = publication_policy(normalized)
                 verdicts = []
@@ -148,11 +195,7 @@ def main():
                 result = guard.bash_decision(command, cwd)
         else:
             os.environ["TELOPS_PROJECT_DIR"] = str(top or ROOT)
-            result = guard._strongest([
-                ("deny", "Keep credential files outside assistant edits.") if guard._is_secret_path(path, cwd)
-                else guard.file_decision("Write", {"file_path": path, "content": added}, cwd)
-                for path, added in patch_files(command)
-            ])
+            result = patch_decision(command, cwd, trusted_hook)
         if result:
             kind, reason = result
             prefix = "Requires explicit human handling: " if kind == "ask" else "Repository guard: "

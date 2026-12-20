@@ -30,7 +30,10 @@ foreach ($statement in $script.EndBlock.Statements) {
         $name = $element.GetCommandName()
         if (!$name) { exit 13 }
         $leaf = [System.IO.Path]::GetFileNameWithoutExtension($name).ToLowerInvariant()
-        $native = @('git', 'gh', 'dotnet', 'docker', 'py', 'python', 'python3', 'uv', 'codex', 'rg', 'node', 'npm')
+        # Only literal Bash invocations reach the adapter's exact command list.
+        if ($leaf -eq 'bash' -and ($name -cnotin @('bash', 'bash.exe') -or
+            $statement.PipelineElements.Count -ne 1 -or $script.EndBlock.Statements.Count -ne 1)) { exit 14 }
+        $native = @('bash', 'git', 'gh', 'dotnet', 'docker', 'py', 'python', 'python3', 'uv', 'codex', 'rg', 'node', 'npm')
         $read = @('get-location', 'get-content', 'get-childitem', 'get-command', 'get-item', 'test-path', 'select-string')
         $filters = @('Select-Object', 'Sort-Object', 'Measure-Object', 'Where-Object',
                      'Format-Table', 'Format-List', 'Out-String', 'ConvertTo-Json')
