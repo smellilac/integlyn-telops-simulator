@@ -108,7 +108,12 @@ py -3 -I -B .codex/hooks/check_suites.py
 py -3 -I -B .codex/hooks/verify.py
 ```
 
-GitHub Actions runs both gates on Ubuntu and Windows. With a .NET scaffold,
+GitHub Actions runs both gates on Ubuntu and the Harness, build, format and unit checks
+on Windows. Docker tests require Linux containers. In a linked worktree with
+`%2f` in its path MSBuild can decode the path incorrectly. Use
+`py -3 -I -B scripts/check.py` for the same application gate in a fresh source
+export. Publication always verifies its own exact commit export.
+With a .NET scaffold,
 the application gate performs locked restore, builds projects, runs unit and
 Docker-dependent tests, and checks `dotnet format --verify-no-changes`.
 It supports VSTest and Microsoft.Testing.Platform. Use a single root solution
@@ -118,9 +123,9 @@ formatting with `py -3 -I -B .codex/hooks/format.py path/to/File.cs`.
 
 Use native .NET, EF tools from the eventual repository manifest, and Docker
 Desktop with Linux containers on Windows. The application gate checks engine
-availability for Testcontainers. SIM-001 owns application scaffolding, EF
-migrations, integration tests, and a Docker build and smoke target.
-Those checks are **SKIPPED** while their inputs are absent. Offline escalated
+availability before the integration project launches an isolated Compose
+stack. It streams synthetic files to stopped test containers because Docker
+Desktop can deny bind mounts from temporary exports. Offline escalated
 publication with `--isolated` requires Linux, Bubblewrap, and namespace support.
 For checks needing package or container access, use an approved managed
 environment with scoped access.
@@ -150,5 +155,5 @@ servers and browsers started by that execution using their recorded process
 handles. Treat external volumes and resources of uncertain ownership as
 manual recovery cases. If verification is interrupted, check that its session has ended before
 requesting approval to remove the worktree Git directory’s empty
-`codex-publication-verification.lockdir`. The simulator currently has no Compose projects,
-database fixtures, browser tests, or development servers.
+`codex-publication-verification.lockdir`. See [the runbook](simulator.md)
+for Compose and fixture ownership.

@@ -1,0 +1,13 @@
+**
+!global.json
+!Directory.Build.props
+!src/
+src/**
+!src/*.cs
+!src/Migrations/
+src/Migrations/**
+!src/**/*.cs
+!src/Simulator.csproj
+!src/packages.lock.json
+src/**/obj/
+src/**/bin/

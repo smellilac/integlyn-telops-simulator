@@ -1,0 +1,23 @@
+<Project InitialTargets="PrepareWindowsRestore">
+  <!-- NuGet initializes its user settings and proxy cache even with an explicit
+       config file. Profile-free Windows builds need a writable settings path. -->
+  <UsingTask TaskName="PrepareNuGetProfile" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Location ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("APPDATA")))
+        {
+            System.IO.Directory.CreateDirectory(Location);
+            Environment.SetEnvironmentVariable("APPDATA", Location);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="PrepareWindowsRestore"
+          Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(APPDATA)' == ''">
+    <PrepareNuGetProfile Location="$(MSBuildThisFileDirectory)artifacts\restore" />
+  </Target>
+</Project>

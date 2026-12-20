@@ -1,0 +1,59 @@
+services:
+  db:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_DB: simulator
+      POSTGRES_PASSWORD_FILE: /run/secrets/owner
+    secrets: [owner, runtime]
+    volumes:
+      - data:/var/lib/postgresql
+      - ./deploy/runtime.sql:/docker-entrypoint-initdb.d/runtime.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "simulator"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+  migrate:
+    build: .
+    command: ["migrate"]
+    secrets: [owner]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    build: .
+    networks: [default, development]
+    secrets: [runtime, crm, inventory, eligibility, operator, billing, admin]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${SIM_PORT:-0}:8080"
+    healthcheck:
+      test: ["CMD", "dotnet", "Simulator.dll", "probe"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+volumes:
+  data:
+networks:
+  development: {}
+  default:
+    internal: true
+secrets:
+  owner:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/owner
+  runtime:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/runtime
+  crm:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/crm
+  inventory:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/inventory
+  eligibility:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/eligibility
+  operator:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/operator
+  billing:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/billing
+  admin:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/admin
