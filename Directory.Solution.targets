@@ -1,0 +1,4 @@
+<Project>
+  <!-- Solution restore also initializes NuGet in its own MSBuild process. -->
+  <Import Project="Directory.Build.targets" />
+</Project>
