@@ -1,0 +1,11 @@
+# Use Docker's archive API to provision these files on stopped test containers.
+# Docker Desktop cannot bind-mount a protected verification export.
+services:
+  db:
+    secrets: !reset []
+    volumes: !override
+      - data:/var/lib/postgresql
+  migrate:
+    secrets: !reset []
+  api:
+    secrets: !reset []

@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,7 +23,24 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
       - name: Harness regression suites
         run: python -I -B .codex/hooks/check_suites.py
+      # Hosted Windows runners do not provide Linux containers.
+      - name: Windows restore
+        if: runner.os == 'Windows'
+        run: dotnet restore --locked-mode
+      - name: Windows build
+        if: runner.os == 'Windows'
+        run: dotnet build --no-restore
+      - name: Windows unit tests
+        if: runner.os == 'Windows'
+        run: dotnet test --project tests/Unit/Unit.csproj --no-build -- --minimum-expected-tests 1
+      - name: Windows format
+        if: runner.os == 'Windows'
+        run: dotnet format Simulator.slnx --no-restore --verify-no-changes --severity warn
       - name: Application verification
+        if: runner.os == 'Linux'
         run: python -I -B .codex/hooks/verify.py
