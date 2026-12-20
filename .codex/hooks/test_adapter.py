@@ -21,6 +21,52 @@ class HookTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(Path(adapter.__file__))],
                               input=json.dumps(data), text=True, capture_output=True, timeout=30)
 
+    def test_credentials_protected_before_creation(self):
+        for name in (".aws/config", ".env", ".env.local", ".env.production", ".env.staging",
+                     ".env.development", ".env.test", "secrets.json", "test data.secrets.json",
+                     "a.pfx", "a.p12", "key file.key", "a.pem", "id_rsa", "id_ed25519"):
+            path = "nested/" + name
+            with self.subTest(path=path):
+                self.assertTrue(adapter.guard._is_secret_path(path, "."))
+                self.assertEqual(adapter.patch_decision("*** Add File: " + path, ".", False)[0], "deny")
+        self.assertFalse(adapter.guard._is_secret_path(".env.example", "."))
+
+    @unittest.skipUnless(os.name == "nt", "requires native PowerShell")
+    def test_bash_wrapper_requires_one_literal_check(self):
+        self.assertEqual(adapter.windows_commands("bash -lc 'git status --short'"), [["git", "status", "--short"]])
+        for command in ("bash", "bash -c 'git status --short; whoami'", "bash -lc 'cat .env'",
+                        "bash -c 'git push origin main'", "bash -c '$(whoami)'",
+                        "bash -c 'git status --short' extra", "bash -c 'docker version' | Out-String",
+                        "./bash.exe -c 'docker version'", "bash -c $cmd"):
+            with self.subTest(command=command), self.assertRaises(adapter.ShellRejected):
+                adapter.windows_commands(command)
+
+    def test_trusted_patch_is_bound_to_one_feature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical = Path(tmp).resolve() / "repo"
+            parent = canonical.parent / ".telops-worktrees" / canonical.name
+            a, b = parent / "fix%2fa", parent / "fix%2fb"
+            for tree in (canonical, a, b):
+                tree.mkdir(parents=True)
+            def branch(tree, *args):
+                return "main" if tree == canonical else tree.name.replace("%2f", "/")
+            with (patch("adapter.load_config", return_value={"canonical": str(canonical)}),
+                  patch("adapter.project_worktree", side_effect=str),
+                  patch("adapter.git", side_effect=branch), patch.dict(os.environ)):
+                first = f"*** Add File: {a}/new/doc.md"
+                self.assertIsNone(adapter.patch_decision(first, canonical, True))
+                for command in ("*** Add File: file", f"*** Add File: {a}/.git/config",
+                                first + f"\n*** Move to: {b}/file", f"*** Add File: {a}/../other"):
+                    with self.assertRaises(adapter.ShellRejected):
+                        adapter.patch_decision(command, canonical, True)
+
+    def test_git_credential_operands(self):
+        for command in ("git diff --no-index .env ordinary", "git show HEAD:id_rsa",
+                        "git config --file=example.key --list"):
+            with self.subTest(command=command):
+                self.assertEqual(adapter.guard.bash_decision(command, str(publication.ROOT))[0], "deny")
+                self.assertEqual(self.hook(publication.ROOT, command, "exec_command").returncode, 2)
+
     def test_shell_guard_allows_reads_and_blocks_forced_push_and_secret_dump(self):
         with tempfile.TemporaryDirectory() as cwd:
             self.assertEqual(self.hook(cwd, "git status --short").returncode, 0)

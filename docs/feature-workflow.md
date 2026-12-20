@@ -26,14 +26,13 @@ owner's explicit choice to update its base or continue with
 preflight from canonical main again to recover a local branch after ordinary
 worktree removal.
 
-In an idle Codex CLI session, use `/cd <returned directory>` when available
-and check `/pwd`. Continue there when the client retargets the hook context
-and sandbox write root. Verify `git rev-parse --show-toplevel`
-and `git branch --show-current` there before writing. If the current session is
-bound to canonical main, run `codex -C "<returned directory>"`. A tool's workdir
-moves that tool call only. Carry the task brief, returned branch and directory,
-verified main SHA, and feature merge base into the continuation.
-[Codex CLI directory switching](https://learn.chatgpt.com/docs/developer-commands?surface=cli#change-directories-with-cd)
+Continue in the same session. Pass the returned directory as the tool workdir
+and verify `git rev-parse --show-toplevel` and `git branch --show-current`
+before writing. Use absolute patch paths within that one registered feature
+worktree. Request scoped approval for writes outside the current sandbox root.
+A workdir changes only that command. Keep the recorded merge base for delivery.
+If the client omits workdir from hook events, retarget with `/cd` when available
+and verify `/pwd` before publication. Never disable checks or broaden Git trust.
 
 ## Stages 1–3. Understand, classify, and scope
 

@@ -49,9 +49,14 @@ If a tool runs on the host but fails in the Windows sandbox, compare
 read and execute the installed tool directories. Store aliases may be
 unavailable there. Use an approved accessible PowerShell 7 installation
 and Python 3.12+ with explicit paths, keeping the sandbox enabled.
-The profile marks .git, .codex and .agents read-only at the workspace
-root. Codex rejects recursive glob patterns for read access. Open nested
-repositories as separate workspaces to apply their own root protections.
+The project enables hooks and uses workspace-write with on-request approval.
+See [security](security.md) for managed protections and credential isolation.
+The Windows shim uses system Windows PowerShell to resolve PowerShell 7
+from absolute PATH entries and forwards the event to the reviewed adapter.
+Windows Bash wrappers accept only a standalone literal bash or bash.exe
+with -c or -lc and one exact command in adapter.py BASH_CHECKS, such as
+`bash -lc 'git status --short'`. Use native PowerShell for synchronization,
+Git writes and publication. Linux retains its direct Bash guard.
 
 For error 9009 or launcher failures, verify Codex has loaded the Windows hook
 override, PowerShell 7 can run the reviewed project scripts under the

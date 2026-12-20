@@ -97,7 +97,7 @@ class Fixture(unittest.TestCase):
         self.assertFalse(self.root.startswith(REAL_REPO + os.sep), "fixture inside the real repository")
         git(self.sibling, "init", "-q", "-b", "main")
         git(self.root, "init", "-q", "-b", "feature")
-        self.write(".gitignore", ".env\n")
+        self.write(".gitignore", ".env\nignored.log\n")
         self.write("docs/a.md", "# A\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "init")
@@ -211,8 +211,12 @@ class GuardShellWrites(GuardCase):
             f"printf '%s' {FAKE_GH} | tee src/config.txt",
         ])
 
-    def test_secret_into_git_ignored_file_allowed_like_edit_rule(self):
-        self.assertEqual(self.bash(f"echo {FAKE_GH} > .env"), "allow")
+    def test_secret_redirections_blocked_even_for_ignored_paths(self):
+        self.expect("deny", ["cat <.env", "cat < .env", "cat <>.env", "cat 0<nested/id_rsa",
+                             f"echo {FAKE_GH} > .env", "echo synthetic >.env"])
+
+    def test_ordinary_ignored_file_follows_edit_rule(self):
+        self.assertEqual(self.bash(f"echo {FAKE_GH} > ignored.log"), "allow")
 
     def test_generated_code_denied(self):
         self.expect("deny", [

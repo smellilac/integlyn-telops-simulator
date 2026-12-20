@@ -1,3 +1,9 @@
+# Prompt even when synchronization would only check remote state.
+prefix_rule(pattern = [["py", "py.exe"], "-3", "-I", "-B", [".codex/hooks/sync_main.py", ".codex/hooks/worktree.py"]], decision = "prompt")
+prefix_rule(pattern = [["python", "python.exe", "python3", "python3.exe"], "-I", "-B", [".codex/hooks/sync_main.py", ".codex/hooks/worktree.py"]], decision = "prompt")
+prefix_rule(pattern = ["uv", "run", "--offline", "--no-python-downloads", "--no-project", "--python", ">=3.12", "python", "-I", "-B", [".codex/hooks/sync_main.py", ".codex/hooks/worktree.py"]], decision = "prompt")
+prefix_rule(pattern = ["git", ["add", "fetch", "ls-remote", "pull"]], decision = "prompt")
+prefix_rule(pattern = ["docker", ["run", "build", "pull", "compose", "version"]], decision = "prompt")
 # These rules supplement the project guard. They grant no sandbox exceptions.
 prefix_rule(pattern = ["git", "reset", "--hard"], decision = "forbidden")
 prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]], decision = "forbidden")

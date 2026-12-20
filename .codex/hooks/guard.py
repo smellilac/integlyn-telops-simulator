@@ -109,11 +109,10 @@ SECRET_PATTERNS = [
      "literal secret value in JSON"),
 ]
 
-# Project-relative secret files: matched only when the file exists, so that
-# e.g. `grep -n .env .gitignore` is not mistaken for reading a secret.
+# Include new paths so patches cannot create credential files.
 SECRET_FILE_RX = re.compile(
-    r"(?:^|/)(?:\.env(?:\.(?!example\b|sample\b|template\b)[\w.-]+)?|secrets\.json|[\w.-]*\.secrets\.json|"
-    r"[\w.-]+\.(?:pfx|p12|pem|key))$"
+    r"(?:^|/)(?:\.env(?:\.(?!example\b|sample\b|template\b)[\w.-]+)?|secrets\.json|[^/]*\.secrets\.json|"
+    r"[^/]*\.(?:pfx|p12|pem|key))$"
 )
 # Credential stores: matched by path alone (file or directory).
 CREDENTIAL_PATH_RX = re.compile(
@@ -405,7 +404,7 @@ def _is_secret_path(tok, cwd):
     flags = re.IGNORECASE if os.name == "nt" else 0
     if re.search(CREDENTIAL_PATH_RX.pattern, t.rstrip("/"), CREDENTIAL_PATH_RX.flags | flags):
         return True
-    return bool(re.search(SECRET_FILE_RX.pattern, t, SECRET_FILE_RX.flags | flags)) and os.path.exists(os.path.join(cwd, t))
+    return bool(re.search(SECRET_FILE_RX.pattern, t, SECRET_FILE_RX.flags | flags))
 
 
 # ------------------------------------------------------------- bash rules
@@ -826,6 +825,12 @@ def check_sql(text):
 
 def segment_decision(toks, seg, cwd, depth):
     head = toks[0]
+    # Check explicit file operands before specialized dispatch, including Git
+    # revision:path syntax and --option=path arguments.
+    for arg in toks[1:]:
+        operand = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else arg
+        if _is_secret_path(operand, cwd) or (":" in operand and _is_secret_path(operand.split(":", 1)[1], cwd)):
+            return "deny", "Keep credential paths outside shell commands."
     if head in SHELLS and depth < 3:
         for i, t in enumerate(toks[1:-1], start=1):
             if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", t) or t.lower() in {"-command", "-c"}:
@@ -1134,6 +1139,9 @@ def shell_effects(cmd, cwd, root, secret_label):
         targets, plain, i = [], [], 0
         while i < len(words):
             w = words[i]
+            if (isinstance(w, _Op) and ("<" in w or ">" in w)
+                    and i + 1 < len(words) and _is_secret_path(words[i + 1], eff or cwd)):
+                verdicts.append(("deny", "Keep credential paths outside shell redirections."))
             if isinstance(w, _Op) and w in REDIRECT_OUT:
                 if plain and plain[-1].isdigit():
                     plain.pop()  # the fd of `2>file`
