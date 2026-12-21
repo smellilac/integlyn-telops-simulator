@@ -1,0 +1,12 @@
+services:
+  api:
+    secrets: [reader1, reader2, writer1, writer2]
+secrets:
+  reader1:
+    file: ${SIM_SECRET_DIR}/reader1
+  reader2:
+    file: ${SIM_SECRET_DIR}/reader2
+  writer1:
+    file: ${SIM_SECRET_DIR}/writer1
+  writer2:
+    file: ${SIM_SECRET_DIR}/writer2
