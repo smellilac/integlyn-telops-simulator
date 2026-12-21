@@ -101,7 +101,8 @@ public static class Api
             x => new(x.CustomerReference, x.Iccid, x.Tariff, x.IdempotencyKey));
         Map<StatusRequest>("billing", "status", ActionId.BillingStatus, x => new(null, x.Iccid, Key: x.IdempotencyKey));
         Map<PairRequest>("billing", "verify", ActionId.Verify, x => new(x.CustomerReference, x.Iccid));
-        Map<Empty>("admin", "reset", ActionId.Reset, _ => new());
+        Map<Empty>("admin", "catalog", ActionId.Catalog, _ => new());
+        Map<Selection>("admin", "reset", ActionId.Reset, x => new(Selection: x));
         Map<Rule>("admin", "fault", ActionId.Fault, x => new(Rule: x));
         Map<EligibilityChange>("admin", "eligibility", ActionId.SetEligibility, x => new(Iccid: x.Iccid, Eligible: x.Eligible));
         Map<Empty>("admin", "evidence", ActionId.Evidence, _ => new());
@@ -126,7 +127,9 @@ public static class Api
                         await Send(http, Reply.Error(400, "INVALID_INPUT"));
                         return;
                     }
-                    var reply = await store.Execute(run, Guid.Parse(http.TraceIdentifier), action, input);
+                    var reply = action == ActionId.Catalog
+                        ? new Reply(200, new(Catalog: Demonstrations.Catalog))
+                        : await store.Execute(run, Guid.Parse(http.TraceIdentifier), action, input);
                     if (reply.DelayMs > 0) await Task.Delay(reply.DelayMs, http.RequestAborted);
                     await Send(http, reply);
                 }).WithMetadata(new Access(role)).WithTags(role).WithDescription(description).Produces<Answer>();

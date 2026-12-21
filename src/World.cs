@@ -6,7 +6,7 @@ namespace Simulator;
 public enum ActionId
 {
     Customer, Ownership, Inventory, Eligibility, Tariff, State, Activate, ActivationStatus,
-    Synchronize, BillingStatus, Verify, Reset, Fault, SetEligibility, Evidence
+    Synchronize, BillingStatus, Verify, Reset, Fault, SetEligibility, Evidence, Catalog
 }
 
 public enum FaultMode { Delay, Unavailable, Reject, RateLimit, TimeoutBefore, LostResponse, Pending, Unknown }
@@ -27,13 +27,13 @@ public record Rule(ActionId Action, string Target, FaultMode Mode, int? Remainin
 }
 
 public record Input(string? CustomerReference = null, string? Iccid = null, string? Tariff = null,
-    string? Key = null, Rule? Rule = null, bool? Eligible = null);
+    string? Key = null, Rule? Rule = null, bool? Eligible = null, Selection? Selection = null);
 
 public static class Fields
 {
     public static bool IsWrite(this ActionId action) => action is ActionId.Activate or ActionId.Synchronize;
     public static bool IsAdmin(this ActionId action) => action is ActionId.Reset or ActionId.Fault
-        or ActionId.SetEligibility or ActionId.Evidence;
+        or ActionId.SetEligibility or ActionId.Evidence or ActionId.Catalog;
     public static bool Valid(string? value) => value is { Length: > 0 and <= 128 }
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
 
@@ -56,7 +56,8 @@ public static class Fields
 
     public static bool Valid(ActionId action, Input input)
     {
-        if (action is ActionId.Reset or ActionId.Evidence) return true;
+        if (action == ActionId.Reset) return input.Selection?.Valid() ?? true;
+        if (action is ActionId.Catalog or ActionId.Evidence) return true;
         if (action == ActionId.Fault) return input.Rule?.Valid() == true;
         if (action is ActionId.Customer or ActionId.Ownership or ActionId.Eligibility or ActionId.Tariff
             or ActionId.Synchronize or ActionId.Verify && !BusinessText(input.CustomerReference)) return false;
@@ -71,7 +72,7 @@ public static class Fields
 
 public record Answer(string? Status = null, bool? Accepted = null, string? Code = null,
     string? OperationId = null, Card? Inventory = null, Dictionary<string, Counts>? Counters = null,
-    Dictionary<string, Operation>? Operations = null);
+    Dictionary<string, Operation>? Operations = null, DemoCatalog? Catalog = null, Observation? Scenario = null);
 
 public record Reply(int Status, Answer Body, int DelayMs = 0)
 {
@@ -88,6 +89,9 @@ public sealed class Counts
 
 public sealed class World
 {
+    public Selection Selection { get; set; } = new();
+    public Dictionary<string, string> Categories { get; init; } = [];
+    public Dictionary<string, int> AppliedFaults { get; init; } = [];
     public required Dictionary<string, string> Customers { get; init; }
     public required Dictionary<string, Card> Cards { get; init; }
     public required Dictionary<string, Plan> Plans { get; init; }
@@ -131,7 +135,8 @@ public sealed class World
         switch (action)
         {
             case ActionId.Reset: return Reply.Result("initialized");
-            case ActionId.Evidence: return new(200, new(Counters: Counters, Operations: Operations));
+            case ActionId.Evidence:
+                return new(200, new(Counters: Counters, Operations: Operations, Scenario: Demonstrations.Observe(this)));
             case ActionId.SetEligibility:
                 if (!Cards.TryGetValue(input.Iccid!, out var card)) return Reply.Error(404, "SIM_NOT_FOUND");
                 Cards[input.Iccid!] = card with { Eligible = input.Eligible!.Value };
@@ -180,6 +185,8 @@ public sealed class World
             if ((op.Status != "not_executed" || op.Rejected)
                 && fault.Mode is FaultMode.Reject or FaultMode.Pending) return null;
         }
+        var key = $"{action}/{fault.Mode}/{target}";
+        AppliedFaults[key] = AppliedFaults.GetValueOrDefault(key) + 1;
         if (fault.Remaining == 1) Faults.RemoveAt(index);
         else if (fault.Remaining.HasValue) Faults[index] = fault with { Remaining = fault.Remaining - 1 };
         return fault;

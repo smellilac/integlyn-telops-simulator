@@ -1,5 +1,7 @@
 # Customer systems simulator
 
+See [SIM-002 demonstrations](demonstrations.md) for named setups and replay.
+
 ## Start a private deployment
 
 Use Docker Compose with Linux containers. In PowerShell from the checkout,
