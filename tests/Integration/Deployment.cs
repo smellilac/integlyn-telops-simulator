@@ -11,7 +11,7 @@ public sealed class Deployment
 {
     readonly string project = "sim" + Guid.NewGuid().ToString("N");
     readonly string root = Path.GetFullPath("../../../../../", AppContext.BaseDirectory);
-    readonly Dictionary<string, string> keys = "owner runtime crm inventory eligibility operator billing admin"
+    readonly Dictionary<string, string> keys = "owner runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2"
         .Split().ToDictionary(x => x, _ => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
     async Task<string> Compose(params string[] args)
@@ -40,7 +40,7 @@ public sealed class Deployment
                 {
                     "db" => "runtime owner",
                     "migrate" => "owner",
-                    "api" => "runtime crm inventory eligibility operator billing admin",
+                    "api" => "runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2",
                     _ => throw new InvalidOperationException()
                 };
                 tar.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "run/secrets/")
@@ -87,7 +87,7 @@ public sealed class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(17, paths.Count);
+            Assert.Equal(27, paths.Count);
             foreach (var path in paths)
             {
                 var post = path.Value!["post"]!;
@@ -96,7 +96,8 @@ public sealed class Deployment
                 Assert.NotNull(post["requestBody"]);
             }
 
-            async Task<JsonNode> Call(string route, object body, int expected = 200, string run = "first", string? role = null)
+            async Task<JsonNode> Call(string route, object body, int expected = 200, string run = "first", string? role = null,
+                bool racingEdit = false)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{address}/v1/{run}/{route}")
                 { Content = JsonContent.Create(body) };
@@ -106,8 +107,10 @@ public sealed class Deployment
                     request.Headers.Add("X-Api-Key", keys[role ?? route.Split('/')[0]]);
                 using var response = await client.SendAsync(request, cancellation);
                 Assert.Equal(id, response.Headers.GetValues("X-Correlation-Id").Single());
+                var answer = (await response.Content.ReadFromJsonAsync<JsonNode>(cancellation))!;
+                if (racingEdit && (string?)answer["code"] == "REVISION_CONFLICT") expected = 409;
                 Assert.True(expected == (int)response.StatusCode, $"{route} expected {expected}, got {response.StatusCode}");
-                return (await response.Content.ReadFromJsonAsync<JsonNode>(cancellation))!;
+                return answer;
             }
 
             const string iccid = "8900000000000000011";
@@ -154,12 +157,47 @@ public sealed class Deployment
             await Call("admin/fault", new { target = iccid, mode = "Unavailable" }, 400);
             await Call("admin/fault", new { action = "Activate", target = "invalid", mode = "Unavailable" }, 400);
             await Call("operator/activate", activate, 504);
+            const string site = "sources/east/";
+            var seed = new { provider = "Jira", objectKind = "issue", reader = "reader1", writer = "writer1", destination = "Callback", fixture = "Retry" };
+            var ticket = new { id = "ACT-100" };
+            await Call(site + "reset", seed, 401, role: "reader1");
+            await Call(site + "reset", seed, role: "admin");
+            await Call("sources/west/reset", new { provider = "Jira", objectKind = "issue", reader = "reader2", fixture = "Standard" }, role: "admin");
+            await Call(site + "get", ticket, 403, role: "reader2");
+            await Call(site + "get", ticket, 401, role: "writer1");
+            await Call(site + "fault", empty, 401, role: "writer1");
+            var envelope = (await Call(site + "gateway", ticket, role: "reader1"))["gateway"]!;
+            Assert.Equal(3, envelope["request"]!["iccids"]!.AsArray().Count);
+            await Call(site + "receipt", new { deliveryId = (string?)envelope["deliveryId"], httpStatus = 202, acknowledged = true }, role: "admin");
+            var update = new { id = "ACT-100", workflowId = "wf1", updateId = "u1", sequence = 1, expectedRevision = 1, status = "RUNNING" };
+            await Call(site + "callback", update, 401, role: "reader1");
+            await Call(site + "callback", update, 403, role: "writer2");
+            await Call(site + "status", update, 403, role: "writer1");
+            await Call("sources/west/status", update, 403, role: "writer1");
+            await Call(site + "callback", update, 503, role: "writer1");
+            await Call(site + "callback", update, 504, role: "writer1");
             await Compose("restart", "api");
             await Compose("up", "--wait", "--no-deps", "api");
             // Docker can allocate a new ephemeral port on restart.
             address = await Compose("port", "api", "8080");
             Assert.StartsWith("127.0.0.1:", address);
             Assert.Equal("active", (string?)(await Call("operator/status", operation))["status"]);
+            var duplicate = await Call(site + "callback", update, role: "writer1");
+            Assert.Equal("duplicate", (string?)duplicate["code"]);
+            Assert.Null(duplicate["record"]);
+            Assert.Equal(1, (int)(await Call(site + "evidence", empty, role: "admin"))["evidence"]!["effects"]!);
+            var edits = await Task.WhenAll(Enumerable.Range(0, 2).Select(i =>
+                Call(site + "edit", new { id = "ACT-100", expectedRevision = 2, ticket = new { title = $"edit-{i}" } },
+                    role: "admin", racingEdit: true)));
+            Assert.Single(edits, row => (string?)row["code"] == "REVISION_CONFLICT");
+            Assert.Single(edits, row => (string?)row["code"] == "edited");
+            Assert.Equal(3, (int)(await Call(site + "get", ticket, role: "reader1"))["record"]!["revision"]!);
+            await Call(site + "reset", seed, role: "admin");
+            await Call(site + "fault", new { operation = "Callback", steps = Array.Empty<object>() }, role: "admin");
+            var applied = await Call(site + "callback", update, role: "writer1");
+            Assert.Equal("applied", (string?)applied["code"]);
+            Assert.Null(applied["record"]);
+            Assert.Equal(1, (int)(await Call("sources/west/get", ticket, role: "reader2"))["record"]!["revision"]!);
             Assert.Equal("inactive", (string?)(await Call("operator/state", new { iccid }, run: "second"))["status"]);
             var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Call("operator/activate", activate)));
             Assert.Single(results.Select(r => (string?)r["operationId"]).Distinct());

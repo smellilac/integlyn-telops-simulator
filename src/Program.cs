@@ -41,6 +41,7 @@ if (migrate)
     await db.MigrateAsync();
     await db.ExecuteSqlRawAsync("""
         GRANT SELECT, INSERT, UPDATE ON "Scenarios" TO sim_runtime;
+        GRANT SELECT, INSERT, UPDATE ON sources TO sim_runtime;
         GRANT INSERT ON "Events" TO sim_runtime;
         GRANT SELECT ("Id") ON "Events" TO sim_runtime;
         """);

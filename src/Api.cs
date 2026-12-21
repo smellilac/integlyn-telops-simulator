@@ -48,7 +48,10 @@ public static class Api
     {
         var keys = new[] { "crm", "inventory", "eligibility", "operator", "billing", "admin" }
             .ToDictionary(role => role, role => Secret(role));
+        foreach (var name in new[] { "reader1", "reader2", "writer1", "writer2" })
+            if (File.Exists("/run/secrets/" + name)) keys.Add(name, Secret(name));
         if (keys.Values.Distinct().Count() != keys.Count) throw new InvalidOperationException("Use separate role keys.");
+        SourceApi.Map(app);
         app.UseRouting();
         app.Use(async (context, next) =>
         {
@@ -58,12 +61,16 @@ public static class Api
             var role = context.GetEndpoint()?.Metadata.GetMetadata<Access>()?.Role;
             try
             {
-                if (role != null && !CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(keys[role]), Encoding.UTF8.GetBytes(context.Request.Headers["X-Api-Key"].ToString())))
+                var match = role == null ? null : keys.FirstOrDefault(pair =>
+                    (role == pair.Key || (role is "reader" or "writer" && pair.Key.StartsWith(role, StringComparison.Ordinal)))
+                    && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(pair.Value),
+                        Encoding.UTF8.GetBytes(context.Request.Headers["X-Api-Key"].ToString()))).Key;
+                if (role != null && match == null)
                 {
                     await Send(context, Reply.Error(401, "UNAUTHORIZED"));
                     return;
                 }
+                context.Items["credential"] = match;
                 await next();
             }
             catch (Exception ex) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
