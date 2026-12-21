@@ -27,5 +27,6 @@ retain managed protection.
 Run hooks and publication entry points from the reviewed canonical copy after
 bootstrap. A per-worktree receipt binds publication to a clean committed SHA.
 The canonical publisher verifies GitHub's branch and PR metadata. CI uses
-read-only repository permissions, avoids persisted checkout credentials, and
-runs fork contributions under the pull request event.
+read-only repository permissions and avoids persisted checkout credentials.
+During the [temporary suspension](development.md#build-and-verification),
+fork contributions receive no automatic pull request runs.

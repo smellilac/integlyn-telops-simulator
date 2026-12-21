@@ -108,8 +108,25 @@ py -3 -I -B .codex/hooks/check_suites.py
 py -3 -I -B .codex/hooks/verify.py
 ```
 
-GitHub Actions runs both gates on Ubuntu and the Harness, build, format and unit checks
-on Windows. Docker tests require Linux containers. In a linked worktree with
+Automatic GitHub Actions runs are temporarily suspended because the usage
+quota is exhausted. Keep running both local gates above and follow the
+[delivery workflow](feature-workflow.md) for committed verification.
+The only workflow, `engineering-harness` (`.github/workflows/harness.yml`),
+remains available through Actions → engineering-harness → Run workflow once
+the change reaches `main`. It runs both gates on Ubuntu and the Harness,
+build, format and unit checks on Windows.
+
+When quota is available, restore the original automatic events by adding
+these lines under `on:` alongside `workflow_dispatch:` and remove this
+suspension notice.
+
+```yaml
+  pull_request:
+  push:
+    branches: [main]
+```
+
+Docker tests require Linux containers. In a linked worktree with
 `%2f` in its path MSBuild can decode the path incorrectly. Use
 `py -3 -I -B scripts/check.py` for the same application gate in a fresh source
 export. Publication always verifies its own exact commit export.
