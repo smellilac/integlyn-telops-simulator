@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.1",
+  "integrationId": "warehouse",
+  "category": "analytical-source",
+  "adapterType": "stock-rest",
+  "connection": { "baseUrl": "https://stock.example.invalid/v1/demo/stock/warehouse/all" },
+  "authentication": {
+    "type": "api-key",
+    "headerName": "X-Api-Key",
+    "keyRef": { "ref": "integrations/warehouse/collector" }
+  }
+}

@@ -11,7 +11,7 @@ public sealed class Deployment
 {
     readonly string project = "sim" + Guid.NewGuid().ToString("N");
     readonly string root = Path.GetFullPath("../../../../../", AppContext.BaseDirectory);
-    readonly Dictionary<string, string> keys = "owner runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2"
+    readonly Dictionary<string, string> keys = "owner runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2 collector1 collector2"
         .Split().ToDictionary(x => x, _ => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
     async Task<string> Compose(params string[] args)
@@ -40,7 +40,7 @@ public sealed class Deployment
                 {
                     "db" => "runtime owner",
                     "migrate" => "owner",
-                    "api" => "runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2",
+                    "api" => "runtime crm inventory eligibility operator billing admin reader1 reader2 writer1 writer2 collector1 collector2",
                     _ => throw new InvalidOperationException()
                 };
                 tar.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "run/secrets/")
@@ -87,7 +87,7 @@ public sealed class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(27, paths.Count);
+            Assert.Equal(35, paths.Count);
             foreach (var path in paths)
             {
                 var post = path.Value!["post"]!;
@@ -176,10 +176,36 @@ public sealed class Deployment
             await Call("sources/west/status", update, 403, role: "writer1");
             await Call(site + "callback", update, 503, role: "writer1");
             await Call(site + "callback", update, 504, role: "writer1");
+            const string stock = "stock/warehouse/all/";
+            var setup = new { system = "Inventory", reader = "collector1", pageSize = 3 };
+            await Call(stock + "reset", setup, 401, role: "collector1");
+            await Call(stock + "reset", setup, role: "admin");
+            await Call("stock/warehouse/sub/reset", new { system = "Crm", reader = "collector2" }, role: "admin");
+            await Call("stock/warehouse/sub/snapshot", empty, 403, role: "collector1");
+            await Call(stock + "snapshot", empty, 401, role: "reader1");
+            await Call(stock + "snapshot", empty, 403, role: "collector2");
+            var firstPage = await Call(stock + "snapshot", empty, role: "collector1");
+            var next = new { nextPage = (string)firstPage["nextPage"]! };
+            await Call(stock + "edit", new { index = 4, action = "Activate", expectedCut = 0 }, role: "admin");
+            await Call(stock + "fault", new { steps = new[] { "Outage" } }, role: "admin");
             await Compose("restart", "api");
             await Compose("up", "--wait", "--no-deps", "api");
             // Docker can allocate a new ephemeral port on restart.
             address = await Compose("port", "api", "8080");
+            await Call(stock + "snapshot", next, 503, role: "collector1");
+            var terminal = await Call(stock + "snapshot", next, role: "collector1");
+            Assert.Equal((string?)firstPage["snapshotId"], (string?)terminal["snapshotId"]);
+            Assert.Equal("UNKNOWN", (string?)terminal["records"]![1]!["service"]);
+            var start = new { cursor = (string)terminal["throughCursor"]! };
+            var interval = await Call(stock + "changes", start, role: "collector1");
+            Assert.Equal("ENABLED", (string?)interval["changes"]![0]!["record"]!["service"]);
+            var batch = await Call(stock + "export", empty, role: "collector1");
+            var bytes = Convert.FromBase64String((string)batch["payload"]!);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), (string?)batch["manifest"]!["sha256"]);
+            Assert.Equal(bytes.Length, (int)batch["manifest"]!["byteLength"]!);
+            Assert.Equal(5, JsonNode.Parse(bytes)!["records"]!.AsArray().Count);
+            await Call(stock + "expire", empty, role: "admin");
+            await Call(stock + "changes", start, 410, role: "collector1");
             Assert.StartsWith("127.0.0.1:", address);
             Assert.Equal("active", (string?)(await Call("operator/status", operation))["status"]);
             var duplicate = await Call(site + "callback", update, role: "writer1");

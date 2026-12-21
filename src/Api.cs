@@ -48,10 +48,11 @@ public static class Api
     {
         var keys = new[] { "crm", "inventory", "eligibility", "operator", "billing", "admin" }
             .ToDictionary(role => role, role => Secret(role));
-        foreach (var name in new[] { "reader1", "reader2", "writer1", "writer2" })
+        foreach (var name in new[] { "reader1", "reader2", "writer1", "writer2", "collector1", "collector2" })
             if (File.Exists("/run/secrets/" + name)) keys.Add(name, Secret(name));
         if (keys.Values.Distinct().Count() != keys.Count) throw new InvalidOperationException("Use separate role keys.");
         SourceApi.Map(app);
+        StockApi.Map(app);
         app.UseRouting();
         app.Use(async (context, next) =>
         {
@@ -62,7 +63,7 @@ public static class Api
             try
             {
                 var match = role == null ? null : keys.FirstOrDefault(pair =>
-                    (role == pair.Key || (role is "reader" or "writer" && pair.Key.StartsWith(role, StringComparison.Ordinal)))
+                    (role == pair.Key || (role is "reader" or "writer" or "collector" && pair.Key.StartsWith(role, StringComparison.Ordinal)))
                     && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(pair.Value),
                         Encoding.UTF8.GetBytes(context.Request.Headers["X-Api-Key"].ToString()))).Key;
                 if (role != null && match == null)
