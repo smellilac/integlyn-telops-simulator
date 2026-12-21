@@ -21,9 +21,9 @@ public sealed class Store(DbContextOptions<Store> options) : DbContext(options)
             $"""SELECT * FROM "Scenarios" WHERE "Id" = {run} FOR UPDATE""").SingleOrDefaultAsync();
         if (row is null) return Reply.Error(404, "RUN_NOT_INITIALIZED");
 
-        var state = action == ActionId.Reset ? World.Seed() : JsonSerializer.Deserialize<World>(row.Data)!;
+        var state = action == ActionId.Reset ? Demonstrations.Create(input.Selection ?? new()) : JsonSerializer.Deserialize<World>(row.Data)!;
         var reply = state.Call(action, input);
-        if (reply.Status < 400 || !action.IsAdmin())
+        if (action != ActionId.Evidence && (reply.Status < 400 || !action.IsAdmin()))
             row.Data = JsonSerializer.Serialize(state);
 
         Events.Add(new Audit

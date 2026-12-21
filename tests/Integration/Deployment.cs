@@ -87,7 +87,7 @@ public sealed class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(16, paths.Count);
+            Assert.Equal(17, paths.Count);
             foreach (var path in paths)
             {
                 var post = path.Value!["post"]!;
@@ -118,11 +118,32 @@ public sealed class Deployment
             var activate = new { iccid, idempotencyKey = "same", tariff = "basic" };
             var billing = new { customerReference, iccid, idempotencyKey = "same", tariff = "basic" };
             await Call("admin/reset", empty, 401, role: "");
+            await Call("admin/catalog", empty, 401, role: "crm");
+            await Call("admin/evidence", empty, 401, role: "operator");
+            Assert.Equal(20, (await Call("admin/catalog", empty))["catalog"]!["scenarios"]!.AsObject().Count);
+            await Call("admin/evidence", empty, 404);
+            var selection = new { dataset = "demo", scenario = "outage" };
+            await Call("admin/reset", selection, 401, role: "billing");
+            await Call("admin/reset", selection, run: "show");
+            await Call("operator/activate", activate, 503, "show");
+            await Call("operator/activate", activate, run: "show");
+            await Call("admin/reset", new { dataset = "demo", scenario = "missing" }, 400, "show");
+            var show = (await Call("admin/evidence", empty, run: "show"))["scenario"]!;
+            Assert.True((bool)show["ready"]!);
+            Assert.Equal(100, show["initial"]!["cards"]!.AsObject().Count);
+            Assert.Equal("active", (string?)show["current"]!["cards"]![iccid]!["status"]);
+            Assert.Equal(1, (int)show["appliedFaults"]!["Activate/Unavailable/" + iccid]!);
+            await Call("admin/reset", selection, run: "show");
+            var reset = (await Call("admin/evidence", empty, run: "show"))["scenario"]!;
+            Assert.True(JsonNode.DeepEquals(show["initial"], reset["current"]));
+            Assert.Empty(reset["appliedFaults"]!.AsObject());
             await Call("admin/reset", empty, 401, role: "operator");
             await Call("operator/activate", activate, 401, role: "admin");
             await Call("crm/customer", new { customerReference }, 404);
             await Call("admin/reset", empty);
             await Call("admin/reset", empty, run: "second");
+            await Call("operator/activate", activate, 503, "show");
+            Assert.Equal(15, (await Call("admin/evidence", empty))["scenario"]!["current"]!["cards"]!.AsObject().Count);
             await Call("operator/activate", new { iccid }, 400);
             Assert.False((bool)(await Call("crm/customer", new { customerReference = "missing" }))["accepted"]!);
             Assert.Equal("owned", (string?)(await Call("crm/ownership", pair))["status"]);
