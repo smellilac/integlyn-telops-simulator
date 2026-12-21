@@ -1,0 +1,8 @@
+services:
+  api:
+    secrets: [collector1, collector2]
+secrets:
+  collector1:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/collector1
+  collector2:
+    file: ${SIM_SECRET_DIR:?Set SIM_SECRET_DIR}/collector2

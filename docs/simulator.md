@@ -2,13 +2,14 @@
 
 See [SIM-002 demonstrations](demonstrations.md) for named setups and replay.
 See [SIM-003 external sources](sources.md) for intake fixtures and callbacks.
+See [SIM-004 inventory](stock.md) for analytical sources and exports.
 
 ## Start a private deployment
 
 Use Docker Compose with Linux containers. In PowerShell from the checkout,
 choose a new private directory outside the repository. Use a user-only ACL.
-The helper writes twelve independent random values there and refuses reuse.
-Four are used only by the optional external source overlay.
+The helper writes fourteen independent random values there and refuses reuse.
+Four are used only by the optional external source overlay and two by the stock overlay.
 
 ```powershell
 $env:SIM_SECRET_DIR = Join-Path $HOME "sim001-local"
