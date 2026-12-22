@@ -87,7 +87,7 @@ public sealed class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(35, paths.Count);
+            Assert.Equal(37, paths.Count);
             foreach (var path in paths)
             {
                 var post = path.Value!["post"]!;
@@ -177,6 +177,49 @@ public sealed class Deployment
             await Call(site + "callback", update, 503, role: "writer1");
             await Call(site + "callback", update, 504, role: "writer1");
             const string stock = "stock/warehouse/all/";
+            const string main = "stock/master/shared/";
+            const string crm = "stock/customers/shared/";
+            var group = new
+            {
+                primary = new { system = "Inventory", reader = "collector1", attributes = Array.Empty<string>() },
+                contributors = new[]
+                {
+                    new { source = "customers", setup = new { system = "Crm", reader = "collector2", attributes = new[] { "customerRef" } } },
+                    new { source = "network", setup = new { system = "Operator", reader = "collector1", attributes = new[] { "service" } } },
+                    new { source = "plans", setup = new { system = "Billing", reader = "collector2", attributes = new[] { "tariffRef" } } }
+                }
+            };
+            foreach (var role in new[] { "collector1", "reader1", "writer1" })
+                await Call(main + "reset-group", group, 401, role: role);
+            var shared = (string)(await Call(main + "reset-group", group, role: "admin"))["scopeRevision"]!;
+            await Call(crm + "reset-group", group, 400, role: "admin");
+            await Call(crm + "snapshot", empty, 403, role: "collector1");
+            await Call(crm + "snapshot", empty, 404, run: "other", role: "collector2");
+            await Call(crm + "fault", new { steps = new[] { "Delay" } }, 401, role: "collector2");
+            await Call(crm + "status", empty, 401, role: "collector2");
+            var member = await Call(main + "snapshot", empty, role: "collector1");
+            var customer = await Call(crm + "snapshot", empty, role: "collector2");
+            Assert.Equal(shared, (string?)member["scopeRevision"]);
+            Assert.Equal(shared, (string?)customer["scopeRevision"]);
+            Assert.NotEqual((string?)member["snapshotId"], (string?)customer["snapshotId"]);
+            Assert.Equal((string?)member["records"]![0]!["iccid"], (string?)customer["records"]![0]!["iccid"]);
+            Assert.Equal("customer-0", (string?)customer["records"]![0]!["customerRef"]);
+            foreach (var contributor in group.contributors)
+            {
+                var info = await Call($"stock/{contributor.source}/shared/capabilities", empty, role: contributor.setup.reader);
+                Assert.Equal(shared, (string?)info["scopeRevision"]);
+                Assert.Equal(contributor.source, (string?)info["sourceId"]);
+            }
+            var baseline = new { cursor = (string)customer["throughCursor"]! };
+            await Call(main + "changes", baseline, 410, role: "collector1");
+            await Call(crm + "edit", new { index = 0, expectedCut = 0, action = "Reassign" }, role: "admin");
+            var transfer = await Call(crm + "changes", baseline, role: "collector2");
+            Assert.Equal("transfer-1", (string?)transfer["changes"]![0]!["record"]!["customerRef"]);
+            await Call(crm + "edit", new { index = 0, expectedCut = 1, action = "Withdraw" }, role: "admin");
+            var removed = await Call(crm + "snapshot", empty, role: "collector2");
+            var redelivery = new { index = 0, expectedCut = 2, action = "Replay", replayVersion = 1 };
+            await Call(crm + "edit", redelivery, 401, role: "collector2");
+            await Call(crm + "edit", redelivery, role: "admin");
             var setup = new { system = "Inventory", reader = "collector1", pageSize = 3 };
             await Call(stock + "reset", setup, 401, role: "collector1");
             await Call(stock + "reset", setup, role: "admin");
@@ -192,6 +235,30 @@ public sealed class Deployment
             await Compose("up", "--wait", "--no-deps", "api");
             // Docker can allocate a new ephemeral port on restart.
             address = await Compose("port", "api", "8080");
+            var resume = new { cursor = (string)removed["throughCursor"]! };
+            var replay = await Call(crm + "changes", resume, role: "collector2");
+            Assert.Equal(shared, (string?)replay["scopeRevision"]);
+            Assert.Equal(1, (int)replay["reportedCount"]!);
+            Assert.True(JsonNode.DeepEquals(transfer["changes"], replay["changes"]));
+            Assert.True(JsonNode.DeepEquals(replay, await Call(crm + "changes", resume, role: "collector2")));
+            Assert.Equal(4, (int)(await Call(crm + "snapshot", empty, role: "collector2"))["reportedCount"]!);
+            Assert.True(JsonNode.DeepEquals(member, await Call(main + "snapshot", empty, role: "collector1")));
+            await Call(main + "fault", new { steps = new[] { "Delay" } }, role: "admin");
+            var delayed = Call(main + "snapshot", empty, role: "collector1");
+            bool captured = false;
+            for (int attempt = 0; attempt < 60 && !delayed.IsCompleted; attempt++)
+            {
+                captured = (int)(await Call(main + "status", empty, role: "admin"))["remaining"]! == 0;
+                if (captured) break;
+                await Task.Delay(50, cancellation);
+            }
+            Assert.True(captured);
+            Assert.False(delayed.IsCompleted);
+            await Call(main + "edit", new { index = 0, expectedCut = 0, action = "Withdraw" }, role: "admin");
+            Assert.True(JsonNode.DeepEquals(member, await delayed));
+            Assert.Equal(4, (int)(await Call(main + "snapshot", empty, role: "collector1"))["reportedCount"]!);
+            Assert.NotEqual(shared, (string?)(await Call(main + "reset-group", group, role: "admin"))["scopeRevision"]);
+            await Call(crm + "changes", baseline, 410, role: "collector2");
             await Call(stock + "snapshot", next, 503, role: "collector1");
             var terminal = await Call(stock + "snapshot", next, role: "collector1");
             Assert.Equal((string?)firstPage["snapshotId"], (string?)terminal["snapshotId"]);

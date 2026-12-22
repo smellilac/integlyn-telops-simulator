@@ -54,16 +54,36 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Simulator;
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
-var source = new Stock(new(StockSystem.Gateway, "collector1"));
+var source = new Stock(new(StockSystem.Gateway, "collector1")) { SharedRevision = Guid.NewGuid() };
 var snapshot = (Dictionary<string, object>)source.Read("warehouse","all","snapshot",new(),default).Body;
+var crm = new Stock(new(StockSystem.Crm, "collector2", Attributes: ["customerRef"])) { SharedRevision = source.SharedRevision };
+var enrichment = crm.Read("crm","all","snapshot",new(),default);
+var query = new StockQuery((string)snapshot["throughCursor"]);
+var idle = source.Read("warehouse","all","changes",query,default);
 source.Apply(new(0,StockAction.Suspend,0));
-source.Apply(new(1,StockAction.Withdraw,1));
-var changes = source.Read("warehouse","all","changes",new((string)snapshot["throughCursor"]),default);
+var malformed = source.Read("warehouse","all","changes",query,StockFailure.DuplicateChange);
+source.Apply(new(0,StockAction.Replay,1,1));
+var duplicate = source.Read("warehouse","all","changes",query,default);
+source.Apply(new(0,StockAction.Withdraw,2));
+var changes = source.Read("warehouse","all","changes",query,default);
+var cursor = (string)((Dictionary<string, object>)changes.Body)["throughCursor"];
+source.Apply(new(0,StockAction.Replay,3,1));
+var stale = source.Read("warehouse","all","changes",new(cursor),default);
 var batch = (StockBatch)source.Read("warehouse","all","export",new(),default).Body;
-File.WriteAllText("documents.json", JsonSerializer.Serialize(new object[] { snapshot, changes.Body, batch.Manifest!, JsonDocument.Parse(batch.Payload) }, options));
+File.WriteAllText("documents.json", JsonSerializer.Serialize(new object[] { snapshot, enrichment.Body, idle.Body, duplicate.Body, changes.Body, stale.Body, batch.Manifest!, JsonDocument.Parse(batch.Payload), malformed.Body }, options));
 """)
     subprocess.run(["dotnet", "run", "--project", "Exchange.csproj"], cwd=temp, check=True)
-    for document in json.loads((path / "documents.json").read_bytes()):
+    documents = json.loads((path / "documents.json").read_bytes())
+    malformed = documents.pop()
+    verify(len(malformed["changes"]) == 2 and malformed["reportedCount"] == 1)
+    snapshot, crm, idle, duplicate, changes, stale, manifest, payload = documents
+    verify(snapshot["scopeRevision"] == crm["scopeRevision"] == stale["scopeRevision"])
+    verify(idle["observedAt"] == snapshot["observedAt"] and idle["throughCursor"] == snapshot["throughCursor"])
+    verify(duplicate["changes"][0] == duplicate["changes"][1] == stale["changes"][0])
+    verify(changes["changes"][-1]["operation"] == "DELETE" and stale["fromCursor"] == changes["throughCursor"])
+    for document in documents:
+        if document["kind"] == "CHANGES":
+            verify(document["complete"] and document["reportedCount"] == len(document["changes"]))
         verify(document["kind"] == "FULL_PAYLOAD" or document["schemaVersion"] == "1.0")
         validate("inventory", document)
-print("PASS release, analytical-source, snapshot, changes, manifest and payload")
+print("PASS release, analytical-source, shared snapshots, idle, duplicate, withdrawal, replay, malformed count, manifest and payload")

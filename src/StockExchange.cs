@@ -35,7 +35,7 @@ public sealed partial class Stock
             {
                 sourceId = source,
                 scopeId = scope,
-                scopeRevision = revision,
+                scopeRevision = ScopeRevision,
                 Setup.System,
                 attributes = Setup.Attributes ?? StockSetup.All,
                 Setup.Coverage,
@@ -64,11 +64,12 @@ public sealed partial class Stock
             ["dataset"] = "SIM_INVENTORY",
             ["sourceId"] = source,
             ["scopeId"] = scope,
-            ["scopeRevision"] = revision,
+            ["scopeRevision"] = ScopeRevision,
             ["observedAt"] = observed,
             ["coverage"] = Setup.Subset ? "AUTHORIZED_SUBSET" : "ENTIRE"
         };
-        var edits = History.Take(cut).ToLookup(e => e.Index);
+        // A redelivery occupies a feed position but never changes the source dataset.
+        var edits = History.Take(cut).Where(e => e.Action != StockAction.Replay).ToLookup(e => e.Index);
         var id = $"{revision}-{Epoch}-{cut}";
         int offset = (page - 1) * Setup.PageSize;
         int total;
@@ -77,6 +78,7 @@ public sealed partial class Stock
             total = cut - start;
             var deltas = History.Skip(start + offset).Take(Math.Min(Setup.PageSize, Math.Max(0, total - offset))).Select(e =>
             {
+                if (e.ReplayVersion is int original) e = History[original - 1];
                 var version = e.ExpectedCut + 1;
                 var at = Time(version).AddSeconds(-30);
                 var key = $"{revision}-{version}";
@@ -98,6 +100,7 @@ public sealed partial class Stock
             var indices = new SortedSet<int>(Enumerable.Range(0, Setup.Size));
             foreach (var e in History.Take(cut))
             {
+                if (e.Action == StockAction.Replay) continue;
                 if (Removed(e)) indices.Remove(e.Index);
                 else indices.Add(e.Index);
             }

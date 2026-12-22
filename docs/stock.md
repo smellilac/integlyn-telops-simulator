@@ -22,7 +22,7 @@ All operations POST JSON to /v1/{run}/stock/{source}/{scope}/{operation}. Use un
 ```powershell
 $base = "http://127.0.0.1:$env:SIM_PORT/v1/demo/stock/warehouse/all"
 function Invoke-StockSample($Operation, $Body = @{}, $Partition = $base) {
-    $role = if ($Operation -in 'reset','edit','fault','expire') { 'admin' } else { 'collector1' }
+    $role = if ($Operation -in 'reset','reset-group','status','edit','fault','expire') { 'admin' } elseif ($Partition -match '/stock/(crm|billing)/') { 'collector2' } else { 'collector1' }
     $key = (Get-Content -Raw (Join-Path $env:SIM_SECRET_DIR $role)).Trim()
     Invoke-RestMethod -Method Post -Uri "$Partition/$Operation" -Headers @{'X-Api-Key'=$key} -ContentType application/json -Body ($Body | ConvertTo-Json -Depth 6)
 }
@@ -42,6 +42,8 @@ For changes repeat the original cursor with each nextPage until complete. Use th
 Reset accepts Inventory, Crm, Operator, Connectivity, Billing, Gateway or Export. Export only supports complete batch reads. Others offer snapshots, optional incremental and equivalent exports. Use size 0–50000 (default 5), offset for ICCID overlap, pageSize 1–1000, subset for AUTHORIZED_SUBSET, incremental false for snapshot only. Vary customers, operators, providers, tariffs, regions and equipmentKinds (1–100 distinct buckets each), services (repeating ENABLED, SUSPENDED, DISABLED, UNKNOWN list), variant (bucket shift), assigned and coverage (0–100 deterministic percentage patterns over 100 rows), attributes (allowlist from capabilities, [] for identity only). Start is UTC, minutes controls observation spacing, ageDays shifts receipt history. Business events precede observation by 30 seconds. Geography is synthetic assigned service only. Enable only with permission. Profile demo-v1 maps metadata[].equipment (name equipment, value string model-0 through model-99, maximum 100 categories) from inventory authority for restricted synthetic equipment grouping inside the granted scope.
 
 ## Acceptance recipes
+
+Use the [SYS-016 commands](stock-recovery.md) for shared identity, disagreement and recovery. Independent resets always produce distinct revisions. DuplicateChange and Conflict intentionally violate interval integrity.
 
 Start every row with the sample reset, applying overrides to a fresh seed. Use Invoke-StockSample with the named operation. S means snapshot to completion, D means changes from S, B means export. For edits use the given index and successive expectedCut values from zero. For fault names call `Invoke-StockSample fault @{steps=@('None','MissingFinal')}` substituting the listed sequence. Steps persist across restart, consume one per authorized data call and clear with an empty list. No fault unless listed.
 

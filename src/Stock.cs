@@ -1,11 +1,11 @@
 namespace Simulator;
 
 public enum StockSystem { Inventory, Crm, Operator, Connectivity, Billing, Gateway, Export }
-public enum StockAction { Add, Assign, Reassign, Activate, Suspend, Reactivate, Deactivate, Tariff, Provider, Geography, Retire, Withdraw, Delete }
+public enum StockAction { Add, Assign, Reassign, Activate, Suspend, Reactivate, Deactivate, Tariff, Provider, Geography, Retire, Withdraw, Delete, Replay }
 public enum StockFailure
 {
     None, Outage, Throttle, Timeout, Lost, Malformed, MissingFinal, DuplicatePage, Boundary,
-    InvalidRecord, Stale, InvalidToken, DuplicateChange, Reverse, Conflict, MissingManifest, Partial, Corrupt, Count, Reuse
+    InvalidRecord, Stale, InvalidToken, DuplicateChange, Reverse, Conflict, MissingManifest, Partial, Corrupt, Count, Reuse, Delay
 }
 
 public record StockSetup(StockSystem System, string Reader, int Size = 5, int PageSize = 100,
@@ -26,7 +26,7 @@ public record StockSetup(StockSystem System, string Reader, int Size = 5, int Pa
         && (Services == null || Services.Length is > 0 and <= 100 && Services.All(States.Contains));
 }
 
-public record StockEdit(int Index, StockAction Action, int ExpectedCut);
+public record StockEdit(int Index, StockAction Action, int ExpectedCut, int? ReplayVersion = null);
 public record StockFault(StockFailure[] Steps);
 public record StockQuery(string? Cursor = null, string? NextPage = null);
 public record StockEvent(string Kind, string EventId, DateTime EventAt);
@@ -37,6 +37,8 @@ public sealed partial class Stock(StockSetup setup)
 {
     public StockSetup Setup { get; } = setup;
     public Guid Generation { get; init; } = Guid.NewGuid();
+    public Guid? SharedRevision { get; init; }
+    internal string ScopeRevision => (SharedRevision ?? Generation).ToString("N");
     public List<StockEdit> History { get; init; } = [];
     public StockFailure[] Faults { get; set; } = [];
     public int Epoch { get; set; }
@@ -50,7 +52,15 @@ public sealed partial class Stock(StockSetup setup)
         if (edit.ExpectedCut != History.Count || History.Count >= 10000 || edit.Index is < 0 or >= 50000) return false;
         // Full replacements include lifecycle evidence. Bound expansion on a long change page.
         if (History.Count(x => x.Index == edit.Index) >= 64) return false;
-        var last = History.LastOrDefault(x => x.Index == edit.Index);
+        if (edit.Action == StockAction.Replay)
+        {
+            if (!Stream || edit.ReplayVersion is not int version || version <= 0 || version > History.Count
+                || History[version - 1].Index != edit.Index || History[version - 1].Action == StockAction.Replay) return false;
+            History.Add(edit);
+            return true;
+        }
+        if (edit.ReplayVersion != null) return false;
+        var last = History.LastOrDefault(x => x.Index == edit.Index && x.Action != StockAction.Replay);
         bool exists = last == null ? edit.Index < Setup.Size : last.Action is not (StockAction.Withdraw or StockAction.Delete);
         if (exists == (edit.Action == StockAction.Add)) return false;
         History.Add(edit);

@@ -15,6 +15,93 @@ public class StockTests
         Assert.IsType<Dictionary<string, object>[]>(page["records"]);
 
     [Fact]
+    public void InterruptedReplayReconcilesToCleanRows()
+    {
+        var setup = new StockSetup(StockSystem.Inventory, "collector1", Size: 2, PageSize: 1);
+        var stock = new Stock(setup);
+        var first = Page(stock);
+        var baseline = Page(stock, query: new(NextPage: (string)first["nextPage"]));
+        var query = new StockQuery((string)baseline["throughCursor"]);
+        Assert.True(stock.Apply(new(0, StockAction.Suspend, 0)));
+        Assert.True(stock.Apply(new(0, StockAction.Withdraw, 1)));
+        var page = Page(stock, "changes", query);
+        var next = query with { NextPage = (string)page["nextPage"] };
+        Assert.Equal(503, stock.Read("warehouse", "all", "changes", next, StockFailure.MissingFinal).Status);
+        Assert.True(stock.Apply(new(0, StockAction.Replay, 2, 1)));
+        var terminal = Page(stock, "changes", next);
+        Assert.Equal(page["intervalId"], terminal["intervalId"]);
+        Assert.Equal(2, terminal["reportedCount"]);
+        Assert.Equal("DELETE", Assert.Single((List<StockDelta>)terminal["changes"]).Operation);
+        var replay = Page(stock, "changes", new((string)terminal["throughCursor"]));
+        Assert.Equal(JsonSerializer.Serialize(page["changes"]), JsonSerializer.Serialize(replay["changes"]));
+        var clean = new Stock(setup);
+        Assert.True(clean.Apply(new(0, StockAction.Withdraw, 0)));
+        Assert.Equal(JsonSerializer.Serialize(Rows(Page(clean))), JsonSerializer.Serialize(Rows(Page(stock))));
+    }
+
+    [Fact]
+    public void IdleIntervalsKeepTheObservationUntilAnEdit()
+    {
+        var stock = new Stock(new(StockSystem.Inventory, "collector1"));
+        var baseline = Page(stock);
+        Assert.Equal(true, baseline["complete"]);
+        var query = new StockQuery((string)baseline["throughCursor"]);
+        for (int i = 0; i < 3; i++)
+        {
+            var idle = Page(stock, "changes", query);
+            Assert.Equal(true, idle["complete"]);
+            Assert.Equal(0, idle["reportedCount"]);
+            Assert.Empty((List<StockDelta>)idle["changes"]);
+            Assert.False(idle.ContainsKey("nextPage"));
+            Assert.Equal(query.Cursor, idle["fromCursor"]);
+            Assert.Equal(query.Cursor, idle["throughCursor"]);
+            Assert.Equal(baseline["observedAt"], idle["observedAt"]);
+        }
+        Assert.True(stock.Apply(new(0, StockAction.Suspend, 0)));
+        var changed = Page(stock, "changes", query);
+        Assert.NotEqual(query.Cursor, changed["throughCursor"]);
+        Assert.True((DateTime)changed["observedAt"] > (DateTime)baseline["observedAt"]);
+        Assert.Equal("SUSPENDED", Assert.Single((List<StockDelta>)changed["changes"]).Record!["service"]);
+    }
+
+    [Fact]
+    public void ReplayIsAFeedEntryOnly()
+    {
+        var stock = new Stock(new(StockSystem.Inventory, "collector1", Size: 1));
+        var query = new StockQuery((string)Page(stock)["throughCursor"]);
+        Assert.True(stock.Apply(new(0, StockAction.Suspend, 0)));
+        Assert.False(stock.Apply(new(1, StockAction.Replay, 1, 1)));
+        Assert.False(stock.Apply(new(0, StockAction.Replay, 1, 2)));
+        Assert.False(stock.Apply(new(0, StockAction.Activate, 1, 1)));
+        var malformed = Page(stock, "changes", query, StockFailure.DuplicateChange);
+        Assert.Equal(1, malformed["reportedCount"]);
+        Assert.Equal(2, ((List<StockDelta>)malformed["changes"]).Count);
+        Assert.True(stock.Apply(new(0, StockAction.Replay, 1, 1)));
+        Assert.False(stock.Apply(new(0, StockAction.Replay, 2, 2)));
+        var valid = Page(stock, "changes", query);
+        Assert.Equal(2, valid["reportedCount"]);
+        var entries = (List<StockDelta>)valid["changes"];
+        Assert.Equal(2, entries.Count);
+        var original = JsonSerializer.Serialize(entries[0]);
+        Assert.Equal(original, JsonSerializer.Serialize(entries[1]));
+        Assert.Equal(JsonSerializer.Serialize(valid), JsonSerializer.Serialize(Page(stock, "changes", query)));
+        foreach (var action in new[] { StockAction.Reactivate, StockAction.Withdraw })
+        {
+            Assert.True(stock.Apply(new(0, action, stock.History.Count)));
+            var latest = Page(stock);
+            Assert.True(stock.Apply(new(0, StockAction.Replay, stock.History.Count, 1)));
+            stock = JsonSerializer.Deserialize<Stock>(JsonSerializer.Serialize(stock))!;
+            var replay = Page(stock, "changes", new((string)latest["throughCursor"]));
+            Assert.Equal(1, replay["reportedCount"]);
+            Assert.Equal(original, JsonSerializer.Serialize(Assert.Single((List<StockDelta>)replay["changes"])));
+            Assert.Equal(JsonSerializer.Serialize(Rows(latest)), JsonSerializer.Serialize(Rows(Page(stock))));
+        }
+        Assert.Empty(Rows(Page(stock)));
+        Assert.False(stock.Apply(new(0, StockAction.Assign, 6)));
+        Assert.True(stock.Apply(new(0, StockAction.Add, 6)));
+    }
+
+    [Fact]
     public void StableCuts()
     {
         var stock = new Stock(new(StockSystem.Inventory, "collector1", PageSize: 2));
@@ -67,7 +154,7 @@ public class StockTests
         Assert.Empty(Rows(initial));
         Assert.Equal(true, initial["complete"]);
         StockQuery query = new((string)initial["throughCursor"]);
-        foreach (var action in Enum.GetValues<StockAction>().Except([StockAction.Delete]))
+        foreach (var action in Enum.GetValues<StockAction>().Except([StockAction.Delete, StockAction.Replay]))
             Assert.True(stock.Apply(new(0, action, stock.History.Count)));
         List<StockDelta> Changes(StockFailure fault) =>
             Assert.IsType<List<StockDelta>>(Page(stock, "changes", query, fault)["changes"]);
