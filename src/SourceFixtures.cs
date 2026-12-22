@@ -13,9 +13,11 @@ public sealed partial class Source
         void Add(int number, string classification, int size, int? expected = null)
         {
             string id = $"ACT-{number}";
-            source.Save(id, new(id, "Activate SIM", "demo-reporter", "demo-a", classification,
+            source.Save(Key(number), new(id, "Activate SIM", "demo-reporter", "demo-a", classification,
                 config.Marker, "open", lines[..size], expected ?? size));
         }
+        string Key(int n) => config.Profile == null ? $"ACT-{n}" : config.Provider == Provider.Jira
+            ? n.ToString() : $"00000000-0000-4000-8000-{n:D12}";
         bool bulk = config.Fixture is Fixture.Bulk or Fixture.Successful or Fixture.Retry;
         Add(100, bulk ? "bulk" : "standard", bulk ? 3 : 1);
         var write = config.Destination == Destination.Direct ? OperationKind.Direct : OperationKind.Callback;
@@ -33,12 +35,32 @@ public sealed partial class Source
             case Fixture.Invalid:
                 Add(101, "bulk", 2, 3);
                 Add(102, "unmapped", 1);
-                source.Save("ACT-103", new(Marker: config.Marker));
-                source.Save("ACT-104", new(CustomerReference: "demo-missing", Marker: config.Marker,
+                source.Save(Key(103), new(Marker: config.Marker));
+                source.Save(Key(104), new(CustomerReference: "demo-missing", Marker: config.Marker,
                     Items: [new("8900000000000000169")]));
                 break;
             case Fixture.Duplicate:
                 source.Faults[OperationKind.Discover] = [new(Disruption.Duplicate)];
+                break;
+            case Fixture.Large:
+                for (int n = 101; n < 350; n++) Add(n, "standard", 1);
+                break;
+            case Fixture.Lifecycle:
+                Add(101, "bulk", 3);
+                Add(102, "exceptional", 1);
+                Add(103, "unmapped", 1);
+                var sample = source.History[0].Ticket!;
+                source.Save(Key(104), sample with { Reference = "ACT-104", Items = [new("8900000000000000078", "basic")] });
+                source.Save(Key(105), new(Reference: "ACT-105", Marker: config.Marker));
+                source.Save(Key(106), sample with { Reference = "ACT-106", Items = [new("bad")] });
+                source.Save(Key(107), sample);
+                source.Save(Key(108), sample with
+                {
+                    Reference = "ACT-108",
+                    CustomerReference = "demo-b",
+                    Region = "east",
+                    Items = [new("8900000000000000052", "basic")]
+                });
                 break;
             case Fixture.Retry:
                 source.Faults[write] = [new(Disruption.Unavailable), new(Disruption.LostResponse)];

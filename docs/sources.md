@@ -1,5 +1,8 @@
 # SIM-003 external sources
 
+The pins below describe SIM-003 at delivery. See [SIM-005](vendors.md) for
+contracts-v1.2.0, AI-011 and the optional vendor API profiles.
+
 ## Scope and pins
 
 MIXED. System main 427fb7916cda7103da89a4850583a78a8c9aa5b9, docs/business

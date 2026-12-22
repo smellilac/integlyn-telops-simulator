@@ -40,7 +40,7 @@ public static class SourceApi
         }
     }
 
-    static async Task<SourceReply> Execute(Store db, string run, string instance, string credential,
+    internal static async Task<SourceReply> Execute(Store db, string run, string instance, string credential,
         Guid correlation, object input, OperationKind? operation)
     {
         await using var tx = await db.Database.BeginTransactionAsync();
@@ -52,9 +52,19 @@ public static class SourceApi
             .SingleOrDefaultAsync();
         if (raw == null) return Error(404, "MISSING");
         var source = input is Registration config ? Source.Seed(config) : JsonSerializer.Deserialize<Source>(raw)!;
-        if (credential != "admin" && !(operation switch
+        if (input is VendorRequest vendor)
         {
-            OperationKind.Direct => source.Config.Destination == Destination.Direct && credential == source.Config.Writer,
+            if (source.Config.Profile == null || vendor.Provider != source.Config.Provider)
+                return Error(404, "MISSING");
+            if (credential == source.Config.Writer && source.Config.Destination == Destination.Direct)
+                vendor.Writer = true;
+            else if (credential != source.Config.Reader || operation == OperationKind.Direct)
+                return Error(403, "FORBIDDEN");
+            vendor.Resolve(source);
+        }
+        else if (credential != "admin" && !(operation switch
+        {
+            OperationKind.Direct => source.Config.Profile == null && source.Config.Destination == Destination.Direct && credential == source.Config.Writer,
             OperationKind.Callback => source.Config.Destination == Destination.Callback && credential == source.Config.Writer,
             _ => credential == source.Config.Reader
         })) return Error(403, "FORBIDDEN");

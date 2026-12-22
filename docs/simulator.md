@@ -3,6 +3,7 @@
 See [SIM-002 demonstrations](demonstrations.md) for named setups and replay.
 See [SIM-003 external sources](sources.md) for intake fixtures and callbacks.
 See [SIM-004 inventory](stock.md) for analytical sources and exports.
+See [SIM-005 vendor scenarios](vendors.md) for Dataverse and Jira Cloud.
 
 ## Start a private deployment
 

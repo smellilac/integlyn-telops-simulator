@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Integration;
 
-public sealed class Deployment
+public sealed partial class Deployment
 {
     readonly string project = "sim" + Guid.NewGuid().ToString("N");
     readonly string root = Path.GetFullPath("../../../../../", AppContext.BaseDirectory);
@@ -26,6 +26,9 @@ public sealed class Deployment
         info.Environment["SIM_SECRET_DIR"] = root;
         info.RedirectStandardInput = args[0] == "cp";
         info.Environment["SIM_PORT"] = "0";
+        // Give concurrent disposable stacks small, independent subnets even when
+        // Docker Desktop's default address pools are fully allocated.
+        info.Environment["SIM_TEST_PREFIX"] = $"10.{Convert.ToByte(project[3..5], 16)}.{Convert.ToByte(project[5..7], 16)}";
         foreach (var arg in new[] { "compose", "-p", project, "-f", "compose.yaml", "-f", "tests/Integration/compose.test.yaml" }.Concat(args))
             info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;
@@ -87,8 +90,14 @@ public sealed class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(37, paths.Count);
-            foreach (var path in paths)
+            Assert.Equal(43, paths.Count);
+            foreach (var path in paths.Where(p => p.Key.Contains("/api/")))
+                foreach (var entry in path.Value!.AsObject())
+                {
+                    Assert.NotNull(entry.Value!["security"]);
+                    Assert.NotNull(entry.Value["responses"]!["401"]);
+                }
+            foreach (var path in paths.Where(p => !p.Key.Contains("/api/")))
             {
                 var post = path.Value!["post"]!;
                 Assert.NotNull(post["security"]);
@@ -114,6 +123,7 @@ public sealed class Deployment
             }
 
             const string iccid = "8900000000000000011";
+            await Vendors(client, address, cancellation);
             const string customerReference = "demo-a";
             var empty = new { };
             var pair = new { customerReference, iccid };

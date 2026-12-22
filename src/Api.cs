@@ -52,6 +52,7 @@ public static class Api
             if (File.Exists("/run/secrets/" + name)) keys.Add(name, Secret(name));
         if (keys.Values.Distinct().Count() != keys.Count) throw new InvalidOperationException("Use separate role keys.");
         SourceApi.Map(app);
+        VendorApi.Map(app);
         StockApi.Map(app);
         app.UseRouting();
         app.Use(async (context, next) =>
@@ -63,7 +64,8 @@ public static class Api
             try
             {
                 var match = role == null ? null : keys.FirstOrDefault(pair =>
-                    (role == pair.Key || (role is "reader" or "writer" or "collector" && pair.Key.StartsWith(role, StringComparison.Ordinal)))
+                    (role == pair.Key || (role is "reader" or "writer" or "collector" && pair.Key.StartsWith(role, StringComparison.Ordinal))
+                    || (role == "projection" && pair.Key is "reader1" or "reader2" or "writer1" or "writer2"))
                     && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(pair.Value),
                         Encoding.UTF8.GetBytes(context.Request.Headers["X-Api-Key"].ToString()))).Key;
                 if (role != null && match == null)

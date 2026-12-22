@@ -14,12 +14,13 @@ public sealed partial class Source
 
     Versioned? Current(string id) => History.LastOrDefault(x => x.Id == id);
 
-    Versioned Save(string id, Ticket? ticket, Update? write = null)
+    Versioned Save(string id, Ticket? ticket, Update? write = null, VendorResult? result = null)
     {
         var old = Current(id);
-        var now = DateTimeOffset.UtcNow;
+        var now = Config.Profile == null ? DateTimeOffset.UtcNow :
+            Config.Profile.Start.AddMinutes(History.Count);
         var row = new Versioned(id, History.Count + 1, old?.Created ?? now, now, ticket,
-            write ?? old?.Projection, write != null);
+            write ?? old?.Projection, write != null || result != null, result ?? old?.Result);
         History.Add(row);
         return row;
     }
@@ -33,6 +34,7 @@ public sealed partial class Source
         string? id = body switch
         {
             Change c => c.Id,
+            VendorRequest v => v.Id,
             Lookup l => l.Id,
             Search q => q.Parent,
             Update u => u.Id,
@@ -46,6 +48,7 @@ public sealed partial class Source
         {
             Disruption.TimeoutBefore => Error(504, "TIMEOUT"),
             Disruption.Unavailable => Error(503, "UNAVAILABLE"),
+            Disruption.ServerError => Error(500, "SERVER_ERROR"),
             Disruption.RateLimit => Error(429, "RATE_LIMIT"),
             Disruption.Unauthorized => Error(401, "UNAUTHORIZED"),
             Disruption.Forbidden => Error(403, "FORBIDDEN"),
@@ -54,6 +57,7 @@ public sealed partial class Source
             _ => body switch
             {
                 Change change => Edit(change),
+                VendorRequest request => Handle(request, step?.Mode),
                 Sequence sequence => Configure(sequence),
                 Search query => Discover(query, step?.Mode),
                 Lookup lookup => Read(instance, lookup.Id, operation == OperationKind.Gateway),
@@ -63,7 +67,7 @@ public sealed partial class Source
                 _ => Error(400, "INVALID_INPUT")
             }
         };
-        bool lost = step?.Mode == Disruption.LostResponse && result.Status == 200;
+        bool lost = step?.Mode == Disruption.LostResponse && result.Status is 200 or 204;
         Attempts.Add(new(correlation, DateTimeOffset.UtcNow, operation?.ToString() ?? body.GetType().Name,
             result.Body.Code, lost ? 504 : result.Status, step?.Mode, id,
             delivery?.Revision ?? result.Body.Record?.Revision ?? Current(id ?? "")?.Revision,
@@ -73,6 +77,8 @@ public sealed partial class Source
 
     SourceReply Edit(Change change)
     {
+        if (Config.Profile is { } profile && !profile.ValidChange(Config.Provider, change, History))
+            return Error(400, "INVALID_RECORD");
         if ((Current(change.Id)?.Revision ?? 0) != change.ExpectedRevision)
             return Error(409, "REVISION_CONFLICT");
         if (change.ExpectedRevision == 0 && change.Ticket == null) return Error(404, "MISSING");
@@ -141,7 +147,7 @@ public sealed partial class Source
         if (!update.Valid()) return Error(422, "INVALID_UPDATE");
         var row = Current(update.Id);
         if (row?.Ticket == null) return Error(404, "MISSING");
-        var prior = History.Where(x => x.SelfGenerated && x.Id == update.Id)
+        var prior = History.Where(x => x.SelfGenerated && x.Projection != null && x.Id == update.Id)
             .Select(x => x.Projection!).FirstOrDefault(x => x.UpdateId == update.UpdateId ||
                 (x.WorkflowId == update.WorkflowId && x.Sequence == update.Sequence));
         if (prior != null)
