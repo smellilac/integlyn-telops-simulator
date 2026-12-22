@@ -2,21 +2,23 @@ namespace Simulator;
 
 public enum Provider { Dynamics, Jira, Gateway }
 public enum Destination { ReadOnly, Direct, Callback }
-public enum Fixture { Empty, Standard, Bulk, Classification, Duplicate, Modification, Recovery, Successful, Retry, Conflict, Invalid }
+public enum Fixture { Empty, Standard, Bulk, Classification, Duplicate, Modification, Recovery, Successful, Retry, Conflict, Invalid, Lifecycle, Large }
 public record Registration(Provider Provider, string ObjectKind, string Reader, string Marker = "submitted",
     Destination Destination = Destination.ReadOnly, string? Writer = null, Fixture Fixture = Fixture.Empty,
-    Dictionary<string, string>? Mapping = null)
+    Dictionary<string, string>? Mapping = null, VendorProfile? Profile = null)
 {
     public bool Valid() => Enum.IsDefined(Provider) && Enum.IsDefined(Fixture) && Enum.IsDefined(Destination)
         && Fields.Valid(ObjectKind) && Fields.Valid(Marker) && Reader is "reader1" or "reader2"
         && (Destination == Destination.ReadOnly ? Writer == null : Writer is "writer1" or "writer2")
-        && (Mapping == null || Mapping.All(x => Fields.Valid(x.Key) && Fields.BusinessText(x.Value)));
+        && (Mapping == null || Mapping.All(x => Fields.Valid(x.Key) && Fields.BusinessText(x.Value)))
+        && (Profile == null || Destination != Destination.Callback && Profile.Valid(Provider));
 }
 
 public record Line(string? Iccid = null, string? Tariff = null);
 public record Ticket(string? Reference = null, string? Title = null, string? Reporter = null,
     string? CustomerReference = null, string? Classification = null, string? Marker = null,
-    string? Status = null, Line[]? Items = null, int? ExpectedCount = null, string? EnrichedCustomer = null);
+    string? Status = null, Line[]? Items = null, int? ExpectedCount = null, string? EnrichedCustomer = null,
+    string? IssueKey = null, string? Region = null);
 public record Change(string Id, int ExpectedRevision, Ticket? Ticket = null);
 public record Lookup(string Id);
 public record Search(int Since = 0, int Size = 10, string? Marker = null, Guid? Continuation = null,
@@ -24,7 +26,7 @@ public record Search(int Since = 0, int Size = 10, string? Marker = null, Guid? 
 public record Position(Search Query, int Ceiling, int Offset, bool Reverse);
 public record Page(Versioned[]? Records, Line[]? Children, Guid? Continuation, bool Complete, int? Checkpoint);
 public record Versioned(string Id, int Revision, DateTimeOffset Created, DateTimeOffset Modified,
-    Ticket? Ticket, Update? Projection = null, bool SelfGenerated = false);
+    Ticket? Ticket, Update? Projection = null, bool SelfGenerated = false, VendorResult? Result = null);
 public record Canonical(string CustomerReference, string[] Iccids, Line[] TariffOverrides)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
@@ -47,7 +49,7 @@ public enum OperationKind { Get, Discover, Gateway, Direct, Callback }
 public enum Disruption
 {
     Pass, TimeoutBefore, Unavailable, RateLimit, Unauthorized, Forbidden, Malformed,
-    Duplicate, Empty, Reverse, Expire, ConcurrentEdit, LostResponse, Reject
+    Duplicate, Empty, Reverse, Expire, ConcurrentEdit, LostResponse, Reject, ServerError
 }
 public record Step(Disruption Mode, int? Remaining = 1, int DelayMs = 0);
 public record Sequence(OperationKind Operation, Step[] Steps)

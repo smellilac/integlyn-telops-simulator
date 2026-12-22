@@ -9,3 +9,12 @@ services:
     secrets: !reset []
   api:
     secrets: !reset []
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${SIM_TEST_PREFIX:?}.0/28"
+  development:
+    ipam:
+      config:
+        - subnet: "${SIM_TEST_PREFIX:?}.16/28"
