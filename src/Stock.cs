@@ -68,6 +68,28 @@ public sealed partial class Stock(StockSetup setup)
     }
 
     string Card(int index) => (Setup.Offset + index + 1).ToString("D19");
+    SortedSet<int> Indices(int cut)
+    {
+        var indices = new SortedSet<int>(Enumerable.Range(0, Setup.Size));
+        foreach (var e in History.Take(cut))
+        {
+            if (e.Action == StockAction.Replay) continue;
+            if (Removed(e)) indices.Remove(e.Index);
+            else indices.Add(e.Index);
+        }
+        return indices;
+    }
+
+    public StockResult Browse(StockBrowse query)
+    {
+        var cut = History.Count;
+        var edits = History.Where(e => e.Action != StockAction.Replay).ToLookup(e => e.Index);
+        var indices = Indices(cut).Where(i => Card(i).Contains(query.Search, StringComparison.Ordinal)
+            || Key(i).Contains(query.Search, StringComparison.Ordinal)).ToArray();
+        var rows = indices.Skip(query.Offset).Take(100).Select(i => Row(i, cut, edits)).ToArray();
+        return new(200, new { Setup.System, ScopeRevision, Faults, cut, total = indices.Length, rows });
+    }
+
     static string Key(int index) => $"row-{index}";
     static bool Removed(StockEdit edit) => edit.Action is StockAction.Withdraw or StockAction.Delete;
 

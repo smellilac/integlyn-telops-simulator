@@ -1,5 +1,8 @@
 # Simulator responsibility
 
+See [Russian management UI](management.md) for private Chromium administration,
+source and inventory boundaries, startup and System launcher integration.
+
 The simulator supports development and testing of TelOps integrations with
 controlled inputs and reproducible scenarios. Behavior that represents an
 external interface should trace to an approved contract or an explicit
