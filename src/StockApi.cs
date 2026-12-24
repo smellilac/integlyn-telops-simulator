@@ -16,6 +16,7 @@ public static class StockApi
     {
         Route<StockSetup>("reset", "Replace this partition, rotate its scope revision and revoke all cursors.", true);
         Route<StockGroup>("reset-group", "Atomically replace primary and listed contributors in this run and scope with one new scope revision.", true);
+        Route<StockObservationRequest>("observe-group", "Re-observe warehouse and crm together from the warehouse partition. Retry with the identical key and preconditions.", true);
         Route<StockEdit>("edit", "Append one event at expectedCut. Index is zero based. Replay references a prior original edit by one-based replayVersion.", true);
         Route<StockStatus>("status", "Read cut, scopeRevision and remaining fault steps without consuming a step.", true);
         Route<StockBrowse>("browse", "Inspect up to 100 current synthetic rows without consuming collector faults.", true);
@@ -48,7 +49,8 @@ public static class StockApi
                     if (fault == StockFailure.Malformed) return Results.Text("{", "application/json");
                     return Results.Json(result.Body, statusCode: result.Status);
                 }).WithMetadata(new Access(role)).WithTags("stock").WithDescription($"Requires {role} key. {description}");
-            if (route == "export") endpoint.Produces<StockBatch>();
+            if (route == "observe-group") endpoint.Produces<StockObservation>();
+            else if (route == "export") endpoint.Produces<StockBatch>();
             else endpoint.Produces<Dictionary<string, object>>();
             foreach (int status in new[] { 400, 401, 403, 404, 409, 410, 413, 415, 429, 503, 504 })
                 endpoint.Produces<Answer>(status);
@@ -82,20 +84,57 @@ public static class StockApi
         return new(200, new { cut = 0, scopeRevision = revision.ToString("N") });
     }
 
+    static async Task<StockResult> ObserveGroup(Store db, string run, string source, string scope, StockObservationRequest request)
+    {
+        if (source != "warehouse" || request.IdempotencyKey == Guid.Empty
+            || !Guid.TryParseExact(request.ExpectedScopeRevision, "N", out _)
+            || request.ExpectedWarehouseCut < 0 || request.ExpectedCrmCut < 0)
+            return new(400, new { code = "INVALID_INPUT" });
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        // Match reset-group's ordinal lock order, including when a reset is in flight.
+        var crm = await Load(db, run, "crm", scope);
+        var warehouse = await Load(db, run, source, scope);
+        if (crm == null || warehouse == null) return new(404, new { code = "MISSING" });
+        var count = warehouse.Observations.Count;
+        var result = warehouse.Observe(crm, request);
+        if (warehouse.Observations.Count != count)
+        {
+            await Save(db, run, "crm", scope, crm);
+            await Save(db, run, source, scope, warehouse);
+            await tx.CommitAsync();
+        }
+        return result;
+    }
+
+    static async Task<Stock?> Load(Store db, string run, string source, string scope)
+    {
+        var raw = await db.Database.SqlQuery<string>(
+            $"""SELECT data::text AS "Value" FROM stock WHERE run={run} AND source={source} AND scope={scope} FOR UPDATE""")
+            .SingleOrDefaultAsync();
+        return raw == null ? null : JsonSerializer.Deserialize<Stock>(raw);
+    }
+
+    static Task Save(Store db, string run, string source, string scope, Stock state)
+    {
+        var json = JsonSerializer.Serialize(state);
+        return db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE stock SET data={json}::jsonb WHERE run={run} AND source={source} AND scope={scope}");
+    }
+
     static async Task<(StockResult, StockFailure)> Execute(Store db, string run, string source, string scope,
         string route, object input, string credential)
     {
+        if (input is StockObservationRequest request)
+            return (await ObserveGroup(db, run, source, scope, request), StockFailure.None);
         if (input is StockGroup group)
             return (await ResetGroup(db, run, source, scope, group), StockFailure.None);
         await using var tx = await db.Database.BeginTransactionAsync();
         if (input is StockSetup)
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"INSERT INTO stock VALUES ({run},{source},{scope},jsonb_build_object()) ON CONFLICT DO NOTHING");
-        var raw = await db.Database.SqlQuery<string>(
-            $"""SELECT data::text AS "Value" FROM stock WHERE run={run} AND source={source} AND scope={scope} FOR UPDATE""")
-            .SingleOrDefaultAsync();
-        if (raw == null) return (new(404, new { code = "MISSING" }), StockFailure.None);
-        var state = input is StockSetup setup ? new Stock(setup) : JsonSerializer.Deserialize<Stock>(raw)!;
+        var state = input is StockSetup setup ? new Stock(setup) : await Load(db, run, source, scope);
+        if (state == null) return (new(404, new { code = "MISSING" }), StockFailure.None);
         var fault = StockFailure.None;
         bool save = true;
         switch (input)
@@ -123,12 +162,7 @@ public static class StockApi
                 }
                 break;
         }
-        if (save)
-        {
-            var json = JsonSerializer.Serialize(state);
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE stock SET data={json}::jsonb WHERE run={run} AND source={source} AND scope={scope}");
-        }
+        if (save) await Save(db, run, source, scope, state);
         await tx.CommitAsync();
         StockResult result = fault switch
         {

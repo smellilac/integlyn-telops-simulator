@@ -12,19 +12,23 @@ public sealed partial class Stock
     public byte[] Secret { get; init; } = RandomNumberGenerator.GetBytes(32);
     bool Stream => Setup.Incremental && Setup.System != StockSystem.Export;
 
-    string Token(string kind, int start, int cut, int page)
+    string Token(string kind, int start, int cut, int page, int observation = 0)
     {
         var prefix = $"{kind}.{Epoch}.{start}.{cut}.{page}";
+        if (observation > 0) prefix += $".{observation}";
         return prefix + "." + Convert.ToHexString(HMACSHA256.HashData(Secret, Encoding.UTF8.GetBytes(prefix)));
     }
 
-    bool Parse(string token, string kind, int start, out int cut, out int page)
+    bool Parse(string token, string kind, int start, out int cut, out int page, out int observation)
     {
-        cut = page = 0;
-        return token.Length <= 128 && token.Split('.') is [_, _, _, var c, var p, _]
-            && int.TryParse(c, out cut) && cut >= Floor && cut <= History.Count && cut >= start
-            && int.TryParse(p, out page) && CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(Token(kind, start, cut, page)));
+        cut = page = observation = 0;
+        if (token.Length > 128) return false;
+        var parts = token.Split('.');
+        return parts.Length is 6 or 7
+            && (parts.Length == 6 || int.TryParse(parts[5], out observation) && observation > 0 && observation <= Observations.Count)
+            && int.TryParse(parts[3], out cut) && cut >= Floor && cut <= History.Count && cut >= start
+            && int.TryParse(parts[4], out page) && CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(Token(kind, start, cut, page, observation)));
     }
 
     public StockResult Read(string source, string scope, string route, StockQuery query, StockFailure fault)
@@ -52,12 +56,13 @@ public sealed partial class Stock
         int start = 0, cut = History.Count, page = 1;
         if (changes != (query.Cursor != null) || batch && query.NextPage != null)
             return new(400, new { code = "INVALID_QUERY" });
-        if (query.Cursor != null && !Parse(query.Cursor, "cursor", 0, out start, out _)
-            || query.NextPage != null && !Parse(query.NextPage, route, start, out cut, out page))
+        var observation = Observations.Count;
+        if (query.Cursor != null && !Parse(query.Cursor, "cursor", 0, out start, out _, out _)
+            || query.NextPage != null && !Parse(query.NextPage, route, start, out cut, out page, out observation))
             return new(410, new { code = "REBASELINE" });
         if (fault == StockFailure.Stale) cut = Math.Max(start, Math.Max(Floor, cut - 1));
         if (fault == StockFailure.DuplicatePage && page > 1) page--;
-        var observed = Time(cut);
+        var observed = Boundary(cut, observation);
         var envelope = new Dictionary<string, object>
         {
             ["schemaVersion"] = "1.0",
@@ -70,7 +75,7 @@ public sealed partial class Stock
         };
         // A redelivery occupies a feed position but never changes the source dataset.
         var edits = History.Take(cut).Where(e => e.Action != StockAction.Replay).ToLookup(e => e.Index);
-        var id = $"{revision}-{Epoch}-{cut}";
+        var id = Publication(cut, observation);
         int offset = (page - 1) * Setup.PageSize;
         int total;
         if (changes)
@@ -112,7 +117,7 @@ public sealed partial class Stock
         envelope["page"] = page;
         envelope["reportedCount"] = total;
         envelope["complete"] = complete;
-        if (!complete) envelope["nextPage"] = fault == StockFailure.InvalidToken ? "expired" : Token(route, start, cut, page + 1);
+        if (!complete) envelope["nextPage"] = fault == StockFailure.InvalidToken ? "expired" : Token(route, start, cut, page + 1, observation);
         else if (Stream) envelope["throughCursor"] = Token("cursor", 0, cut, 0);
         return new(200, envelope);
     }

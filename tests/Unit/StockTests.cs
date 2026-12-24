@@ -52,6 +52,69 @@ public class StockTests
         Assert.Equal(JsonSerializer.Serialize(Rows(Page(clean))), JsonSerializer.Serialize(Rows(Page(stock))));
     }
 
+    sealed class SourceClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch.AddYears(56);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public void ReobservationPinsPagesWithoutChangingRowsOrFeedPositions()
+    {
+        var clock = new SourceClock();
+        var revision = Guid.NewGuid();
+        var stock = new Stock(new(StockSystem.Inventory, "collector1", PageSize: 1,
+            Start: clock.Now.UtcDateTime.AddDays(-2)))
+        { SharedRevision = revision, Clock = clock };
+        var crm = new Stock(new(StockSystem.Crm, "collector2", Attributes: ["customerRef"],
+            Start: clock.Now.UtcDateTime.AddDays(-2)))
+        { SharedRevision = revision };
+        var initial = Page(stock);
+        while (!(bool)initial["complete"])
+            initial = Page(stock, query: new(NextPage: (string)initial["nextPage"]));
+        var changes = new StockQuery((string)initial["throughCursor"]);
+        var baseline = Page(crm);
+        var cursor = new StockQuery((string)baseline["throughCursor"]);
+        Assert.True(stock.Apply(new(0, StockAction.Provider, 0)));
+        Assert.True(stock.Apply(new(0, StockAction.Tariff, 1)));
+        var original = Page(stock);
+        var request = new StockObservationRequest(revision.ToString("N"), 2, 0, Guid.NewGuid());
+        var first = Assert.IsType<StockObservation>(stock.Observe(crm, request).Body);
+        Assert.True(first.ObservedAt > ((DateTime)original["observedAt"]).AddSeconds(7200));
+        var snapshot = Page(stock);
+        Assert.Equal(first.Warehouse.SnapshotId, snapshot["snapshotId"]);
+        Assert.Equal(JsonSerializer.Serialize(Rows(original)), JsonSerializer.Serialize(Rows(snapshot)));
+        var idle = Page(crm, "changes", cursor);
+        Assert.Equal(true, idle["complete"]);
+        Assert.Empty((List<StockDelta>)idle["changes"]);
+        Assert.Equal(cursor.Cursor, idle["throughCursor"]);
+        Assert.Equal(first.ObservedAt, idle["observedAt"]);
+        Assert.Equal(first.ObservedAt, Page(crm, "changes", cursor)["observedAt"]);
+        var interval = Page(stock, "changes", changes);
+        var repeat = request with { IdempotencyKey = Guid.NewGuid() };
+        Assert.Equal(409, stock.Observe(crm, repeat).Status);
+        clock.Now = clock.Now.AddMinutes(1);
+        var second = Assert.IsType<StockObservation>(stock.Observe(crm, repeat).Body);
+        Assert.True(second.ObservedAt > first.ObservedAt);
+        Assert.Equal(first.Warehouse.RecordsSha256, second.Warehouse.RecordsSha256);
+        Assert.NotEqual(first.Warehouse.SnapshotId, second.Warehouse.SnapshotId);
+        var batch = Assert.IsType<StockBatch>(stock.Read("warehouse", "all", "export", new(), default).Body);
+        Assert.Equal(second.Warehouse.SnapshotId, batch.Manifest!["importId"]);
+        Assert.Equal(second.ObservedAt, batch.Manifest["observedAt"]);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.True(stock.Apply(new(0, StockAction.Suspend, 2)));
+        Assert.True((DateTime)Page(stock)["observedAt"] > second.ObservedAt);
+        Assert.Equal(first, stock.Observe(crm, request).Body);
+        var next = Page(stock, query: new(NextPage: (string)snapshot["nextPage"]));
+        Assert.Equal(first.ObservedAt, next["observedAt"]);
+        Assert.Equal(snapshot["snapshotId"], next["snapshotId"]);
+        var terminal = Page(stock, "changes", changes with { NextPage = (string)interval["nextPage"] });
+        Assert.Equal(interval["intervalId"], terminal["intervalId"]);
+        Assert.Equal(first.ObservedAt, terminal["observedAt"]);
+        Assert.Equal(true, terminal["complete"]);
+        Assert.Equal("renewal-2", Assert.Single((List<StockDelta>)terminal["changes"]).Record!["tariffRef"]);
+    }
+
     [Fact]
     public void IdleIntervalsKeepTheObservationUntilAnEdit()
     {

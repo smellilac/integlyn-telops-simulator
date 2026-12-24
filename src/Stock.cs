@@ -44,7 +44,10 @@ public sealed partial class Stock(StockSetup setup)
     public int Epoch { get; set; }
     public int Floor { get; set; }
 
-    DateTime Time(int cut) => (Setup.Start ?? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+    public Dictionary<int, DateTime> LiveEdits { get; init; } = [];
+
+    DateTime Time(int cut) => LiveEdits.TryGetValue(cut, out var at) ? at :
+        (Setup.Start ?? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc))
         .AddMinutes(cut * Setup.Minutes);
 
     public bool Apply(StockEdit edit)
@@ -56,13 +59,23 @@ public sealed partial class Stock(StockSetup setup)
         {
             if (!Stream || edit.ReplayVersion is not int version || version <= 0 || version > History.Count
                 || History[version - 1].Index != edit.Index || History[version - 1].Action == StockAction.Replay) return false;
-            History.Add(edit);
-            return true;
+            return Append(edit);
         }
         if (edit.ReplayVersion != null) return false;
         var last = History.LastOrDefault(x => x.Index == edit.Index && x.Action != StockAction.Replay);
         bool exists = last == null ? edit.Index < Setup.Size : last.Action is not (StockAction.Withdraw or StockAction.Delete);
         if (exists == (edit.Action == StockAction.Add)) return false;
+        return Append(edit);
+    }
+
+    bool Append(StockEdit edit)
+    {
+        if (Observations.Count > 0)
+        {
+            var now = SourceUtc();
+            if (now <= Boundary(History.Count, Observations.Count)) return false;
+            LiveEdits.Add(History.Count + 1, now);
+        }
         History.Add(edit);
         return true;
     }
