@@ -90,7 +90,7 @@ public sealed partial class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(44, paths.Count);
+            Assert.Equal(45, paths.Count);
             foreach (var path in paths.Where(p => p.Key.Contains("/api/")))
                 foreach (var entry in path.Value!.AsObject())
                 {
@@ -241,10 +241,57 @@ public sealed partial class Deployment
             var next = new { nextPage = (string)firstPage["nextPage"]! };
             await Call(stock + "edit", new { index = 4, action = "Activate", expectedCut = 0 }, role: "admin");
             await Call(stock + "fault", new { steps = new[] { "Outage" } }, role: "admin");
+            const string warehouse = "stock/warehouse/demo/";
+            const string customers = "stock/crm/demo/";
+            const string observe = warehouse + "observe-group";
+            var pairSetup = new
+            {
+                primary = setup,
+                contributors = new[] { new { source = "crm", setup = group.contributors[0].setup } }
+            };
+            var revision = (string)(await Call(warehouse + "reset-group", pairSetup, role: "admin"))["scopeRevision"]!;
+            var observation = new
+            {
+                expectedScopeRevision = revision,
+                expectedWarehouseCut = 0,
+                expectedCrmCut = 0,
+                idempotencyKey = Guid.NewGuid()
+            };
+            await Call(observe, observation, 401, role: "collector1");
+            await Call(observe, observation, 404, run: "other", role: "admin");
+            await Call(observe, observation with { expectedWarehouseCut = 1 }, 409, role: "admin");
+            await Call(observe, observation with { expectedCrmCut = 1 }, 409, role: "admin");
+            var original = await Call(customers + "snapshot", empty, role: "collector2");
+            await Call(customers + "fault", new { steps = new[] { "Outage" } }, role: "admin");
+            await Call(observe, observation, 503, role: "admin");
+            await Call(customers + "snapshot", empty, 503, role: "collector2");
+            Assert.True(JsonNode.DeepEquals(original, await Call(customers + "snapshot", empty, role: "collector2")));
+            var pending = await Call(warehouse + "snapshot", empty, role: "collector1");
+            var reads = Call(customers + "snapshot", empty, role: "collector2");
+            var receipts = await Task.WhenAll(Call(observe, observation, role: "admin"), Call(observe, observation, role: "admin"));
+            Assert.True(JsonNode.DeepEquals(receipts[0], receipts[1]));
+            await Call(observe, observation with { expectedCrmCut = 1 }, 409, role: "admin");
+            var freshCrm = await Call(customers + "snapshot", empty, role: "collector2");
+            var racingRead = await reads;
+            Assert.True(JsonNode.DeepEquals(racingRead, original) || JsonNode.DeepEquals(racingRead, freshCrm));
+            Assert.True(JsonNode.DeepEquals(original["records"], freshCrm["records"]));
+            Assert.NotEqual((string?)original["snapshotId"], (string?)freshCrm["snapshotId"]);
+            Assert.True(JsonNode.DeepEquals(receipts[0]["crm"]!["snapshotId"], freshCrm["snapshotId"]));
+            Assert.True(JsonNode.DeepEquals(receipts[0]["observedAt"], freshCrm["observedAt"]));
             await Compose("restart", "api");
             await Compose("up", "--wait", "--no-deps", "api");
             // Docker can allocate a new ephemeral port on restart.
             address = await Compose("port", "api", "8080");
+            Assert.True(JsonNode.DeepEquals(receipts[0], await Call(observe, observation, role: "admin")));
+            Assert.True(JsonNode.DeepEquals(freshCrm, await Call(customers + "snapshot", empty, role: "collector2")));
+            var prior = await Call(warehouse + "snapshot", new { nextPage = (string?)pending["nextPage"] }, role: "collector1");
+            Assert.True(JsonNode.DeepEquals(pending["snapshotId"], prior["snapshotId"]));
+            Assert.True(JsonNode.DeepEquals(pending["observedAt"], prior["observedAt"]));
+            var current = await Call(warehouse + "snapshot", empty, role: "collector1");
+            Assert.True(JsonNode.DeepEquals(receipts[0]["warehouse"]!["snapshotId"], current["snapshotId"]));
+            Assert.True(JsonNode.DeepEquals(freshCrm["observedAt"], current["observedAt"]));
+            await Call(warehouse + "reset-group", pairSetup, role: "admin");
+            await Call(observe, observation, 409, role: "admin");
             var resume = new { cursor = (string)removed["throughCursor"]! };
             var replay = await Call(crm + "changes", resume, role: "collector2");
             Assert.Equal(shared, (string?)replay["scopeRevision"]);

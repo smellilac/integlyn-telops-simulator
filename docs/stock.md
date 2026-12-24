@@ -22,7 +22,7 @@ All operations POST JSON to /v1/{run}/stock/{source}/{scope}/{operation}. Use un
 ```powershell
 $base = "http://127.0.0.1:$env:SIM_PORT/v1/demo/stock/warehouse/all"
 function Invoke-StockSample($Operation, $Body = @{}, $Partition = $base) {
-    $role = if ($Operation -in 'reset','reset-group','status','edit','fault','expire') { 'admin' } elseif ($Partition -match '/stock/(crm|billing)/') { 'collector2' } else { 'collector1' }
+    $role = if ($Operation -in 'reset','reset-group','observe-group','status','edit','fault','expire') { 'admin' } elseif ($Partition -match '/stock/(crm|billing)/') { 'collector2' } else { 'collector1' }
     $key = (Get-Content -Raw (Join-Path $env:SIM_SECRET_DIR $role)).Trim()
     Invoke-RestMethod -Method Post -Uri "$Partition/$Operation" -Headers @{'X-Api-Key'=$key} -ContentType application/json -Body ($Body | ConvertTo-Json -Depth 6)
 }
@@ -40,6 +40,56 @@ $payload = [Convert]::FromBase64String($batch.payload)
 For changes repeat the original cursor with each nextPage until complete. Use throughCursor only after verified completion. Page numbers start at 1. reportedCount covers the cut or interval. Count actual array entries independently. A 410 requires a new snapshot. Admin expire rotates the token epoch. Reset replaces this partition including history and faults, rotating scopeRevision and cursor key. Update downstream policy revision on reset. Use edit with current expectedCut for concurrent writes (409 on stale cut or invalid membership). History is limited to 10,000 edits per reset. Replay uses the original seed and ordered edits in PostgreSQL stock keyed by run, source and scope. Preserve the DB volume on restart. Keep simulator versions fixed during replay.
 
 Reset accepts Inventory, Crm, Operator, Connectivity, Billing, Gateway or Export. Export only supports complete batch reads. Others offer snapshots, optional incremental and equivalent exports. Use size 0–50000 (default 5), offset for ICCID overlap, pageSize 1–1000, subset for AUTHORIZED_SUBSET, incremental false for snapshot only. Vary customers, operators, providers, tariffs, regions and equipmentKinds (1–100 distinct buckets each), services (repeating ENABLED, SUSPENDED, DISABLED, UNKNOWN list), variant (bucket shift), assigned and coverage (0–100 deterministic percentage patterns over 100 rows), attributes (allowlist from capabilities, [] for identity only). Start is UTC, minutes controls observation spacing, ageDays shifts receipt history. Business events precede observation by 30 seconds. Geography is synthetic assigned service only. Enable only with permission. Profile demo-v1 maps metadata[].equipment (name equipment, value string model-0 through model-99, maximum 100 categories) from inventory authority for restricted synthetic equipment grouping inside the granted scope.
+
+## SYS-019-04 authoritative re-observation
+
+Use the existing private Simulator admin channel. For the initialized System fixture
+POST JSON with the admin X-Api-Key to `/v1/sys016/stock/warehouse/all/observe-group`.
+This operation covers only warehouse (Inventory) and crm (Crm) in that run and scope.
+Both must share a reset-group revision. No reset or edit is required. With System's
+`Inventory.stock` helper, read both admin statuses and compare with the retained
+installation revision and intended cuts (10 and 0 for untouched Showcase).
+
+```python
+warehouse = stock.stock("status")
+crm = stock.stock("status", source="crm")
+if (warehouse["scopeRevision"], crm["scopeRevision"], warehouse["cut"], crm["cut"]) != (
+        revision, revision, 10, 0):
+    raise RuntimeError("Unexpected inventory generation or edits")
+receipt = stock.stock("observe-group", expectedScopeRevision=revision,
+                      expectedWarehouseCut=10, expectedCrmCut=0,
+                      idempotencyKey=operation_uuid)
+```
+
+Persist the complete request including a new nonzero UUID string before sending.
+After interruption retry that request directly, including after an API restart.
+An identical retry returns the original HTTP 200 receipt even after later edits
+or observations in that generation. A different key requests a new observation.
+Conflicting reuse, stale scope or cuts, a source clock that cannot advance, and
+the 10,000 observation limit per generation return 409. Missing partitions return
+404. A pending non-None fault at either queue head returns 503 without consuming
+the fault. Recover the source before retry. Collector keys cannot initiate a scan.
+
+The receipt contains request, observedAt (source UTC), warehouse and crm.
+Each source reports cut, count, snapshotId and recordsSha256 (SHA-256 of the
+concatenated compact UTF-8 web JSON records in snapshot order). Both scans and
+their receipts commit together. Seed and edit prefixes reproduce the rows.
+Earlier continuations retain their boundary. New snapshots and export manifests
+use the corresponding snapshotId as publication ID until another observation,
+edit or expiry. Edit cuts, row versions, modifiedAt, events and feed positions
+stay unchanged. Subsequent real edits use source UTC for their revision time.
+An empty changes interval remains complete with the same cursor. Polling alone
+never advances observedAt.
+
+Before claiming freshness, collect both snapshots to completion with their
+assigned readers and compare scope, IDs, counts, UTC and export records.
+Wait for Backend's next successful scheduled collection of **both** registered
+revisions. Check monitoring for matching observedAt and later last success
+on each, complete coverage and no recovery. Retry verification if another
+publication intervened. Retain the 7,200-second freshness threshold. Successful
+idle polls cannot prevent expiry. Warehouse still owns membership, service,
+tariff and lifecycle. CRM owns customer. The 300 UNKNOWN services among 3,000
+Showcase cards still prevent confirmed composition under BS-003-BR05.
 
 ## Acceptance recipes
 
