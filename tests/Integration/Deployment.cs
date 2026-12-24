@@ -90,7 +90,7 @@ public sealed partial class Deployment
             ready.EnsureSuccessStatusCode();
             var spec = await client.GetFromJsonAsync<JsonObject>($"http://{address}/openapi/v1.json", cancellation);
             var paths = spec!["paths"]!.AsObject();
-            Assert.Equal(43, paths.Count);
+            Assert.Equal(44, paths.Count);
             foreach (var path in paths.Where(p => p.Key.Contains("/api/")))
                 foreach (var entry in path.Value!.AsObject())
                 {
@@ -254,6 +254,13 @@ public sealed partial class Deployment
             Assert.Equal(4, (int)(await Call(crm + "snapshot", empty, role: "collector2"))["reportedCount"]!);
             Assert.True(JsonNode.DeepEquals(member, await Call(main + "snapshot", empty, role: "collector1")));
             await Call(main + "fault", new { steps = new[] { "Delay" } }, role: "admin");
+            await Call(main + "browse", empty, 401, role: "collector1");
+            await Call(main + "browse", new { offset = -1 }, 400, role: "admin");
+            var view = await Call(main + "browse", empty, role: "admin");
+            Assert.Equal("Delay", (string?)view["faults"]![0]);
+            Assert.Null(view["secret"]);
+            Assert.Null(view["reader"]);
+            Assert.Equal("row-0", (string?)view["rows"]![0]!["recordId"]);
             var delayed = Call(main + "snapshot", empty, role: "collector1");
             bool captured = false;
             for (int attempt = 0; attempt < 60 && !delayed.IsCompleted; attempt++)

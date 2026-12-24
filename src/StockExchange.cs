@@ -97,13 +97,7 @@ public sealed partial class Stock
         }
         else
         {
-            var indices = new SortedSet<int>(Enumerable.Range(0, Setup.Size));
-            foreach (var e in History.Take(cut))
-            {
-                if (e.Action == StockAction.Replay) continue;
-                if (Removed(e)) indices.Remove(e.Index);
-                else indices.Add(e.Index);
-            }
+            var indices = Indices(cut);
             total = indices.Count;
             var rows = indices.Skip(offset).Take(batch ? total : Setup.PageSize).Select(i => Row(i, cut, edits)).ToArray();
             if (fault == StockFailure.InvalidRecord && rows.Length > 0) rows[0]["iccid"] = "invalid";

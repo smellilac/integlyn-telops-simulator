@@ -8,6 +8,7 @@ namespace Simulator;
 public record StockPartition(string Source, StockSetup Setup);
 public record StockGroup(StockSetup Primary, StockPartition[] Contributors);
 public record StockStatus;
+public record StockBrowse(int Offset = 0, string Search = "");
 
 public static class StockApi
 {
@@ -17,6 +18,7 @@ public static class StockApi
         Route<StockGroup>("reset-group", "Atomically replace primary and listed contributors in this run and scope with one new scope revision.", true);
         Route<StockEdit>("edit", "Append one event at expectedCut. Index is zero based. Replay references a prior original edit by one-based replayVersion.", true);
         Route<StockStatus>("status", "Read cut, scopeRevision and remaining fault steps without consuming a step.", true);
+        Route<StockBrowse>("browse", "Inspect up to 100 current synthetic rows without consuming collector faults.", true);
         Route<StockFault>("fault", "Replace the queue consumed by authorized data requests.", true);
         Route<Empty>("expire", "Invalidate continuations and require a new snapshot.", true);
         const string schema = "contracts-v1.2.0 integration/v1/inventory.schema.json#/$defs/";
@@ -33,6 +35,7 @@ public static class StockApi
                 {
                     if (!Fields.Valid(run) || !Identifier(source) || !Identifier(scope)
                         || input is StockSetup config && !config.Valid()
+                        || input is StockBrowse browse && (browse.Offset < 0 || browse.Search is not { Length: <= 128 })
                         || input is StockFault rule && rule.Steps is not { Length: <= 100 })
                         return Results.BadRequest(new { code = "INVALID_INPUT" });
                     var (result, fault) = await Execute(db, run, source, scope, route, input, (string)http.Items["credential"]!);
@@ -99,6 +102,8 @@ public static class StockApi
         {
             case StockStatus:
                 return (new(200, new { cut = state.History.Count, state.ScopeRevision, remaining = state.Faults.Length }), fault);
+            case StockBrowse browse:
+                return (state.Browse(browse), fault);
             case StockEdit edit when !state.Apply(edit):
                 return (new(409, new { code = "CUT_OR_RECORD_CONFLICT" }), fault);
             case StockFault sequence:

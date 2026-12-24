@@ -7,6 +7,19 @@ namespace Unit;
 
 public class StockTests
 {
+    [Fact]
+    public void BrowseFiltersCurrentRowsWithoutChangingTheStream()
+    {
+        var stock = new Stock(new(StockSystem.Crm, "collector2", Size: 102));
+        Assert.True(stock.Apply(new(0, StockAction.Withdraw, 0)));
+        JsonElement Browse(StockBrowse query) => JsonSerializer.SerializeToElement(stock.Browse(query).Body);
+        Assert.Equal(100, Browse(new()).GetProperty("rows").GetArrayLength());
+        Assert.Equal(1, Browse(new(100)).GetProperty("rows").GetArrayLength());
+        Assert.Equal(0, Browse(new(Search: "row-0")).GetProperty("total").GetInt32());
+        Assert.Equal(1, Browse(new(Search: "0000000000000000102")).GetProperty("total").GetInt32());
+        Assert.Single(stock.History);
+    }
+
     static Dictionary<string, object> Page(Stock stock, string route = "snapshot", StockQuery? query = null,
         StockFailure fault = default) =>
         Assert.IsType<Dictionary<string, object>>(stock.Read("warehouse", "all", route, query ?? new(), fault).Body);
